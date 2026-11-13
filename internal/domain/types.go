@@ -90,6 +90,8 @@ type ClusterSpec struct {
 	Monitoring    MonitoringConfig `json:"monitoring"`
 	DataSource    *DataSource      `json:"dataSource,omitempty"`
 	DataMcp       *DataMcpSpec     `json:"dataMcp,omitempty"`
+	// Encryption is immutable after create (ADR 0071).
+	Encryption *EncryptionSpec `json:"encryption,omitempty"`
 }
 
 // Topology selects a provider's deployment layout and optional shard count.
@@ -210,6 +212,8 @@ type ClusterStatus struct {
 	// state; API projections expose its diagnostic conditions/events instead.
 	InitialDataSource *InitialDataSourceLifecycle `json:"initialDataSource,omitempty"`
 	DataMcp           *DataMcpStatus              `json:"dataMcp,omitempty"`
+	// Encryption is projected from member agent observations (ADR 0071).
+	Encryption *ClusterEncryptionStatus `json:"encryption,omitempty"`
 }
 
 // InitialDataSourceLifecycle distinguishes a failed convergence tracker from a
@@ -309,6 +313,10 @@ type AgentStatus struct {
 	ConfigVersion int64     `json:"configVersion"`
 	LastSeen      time.Time `json:"lastSeen"`
 	Message       string    `json:"message,omitempty"`
+	// Encryption is the agent's at-rest encryption state (encryption.State*);
+	// empty for unencrypted clusters and agents that predate ADR 0071.
+	Encryption       string `json:"encryption,omitempty"`
+	EncryptionReason string `json:"encryptionReason,omitempty"`
 }
 
 // Connection contains password-free connection discovery information.

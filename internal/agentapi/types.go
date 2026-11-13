@@ -69,6 +69,9 @@ type MemberConfig struct {
 	// CertificateReloadOnly requests identity publication without engine rollout.
 	// The CP must first observe the matching agent capability.
 	CertificateReloadOnly bool `json:"certificateReloadOnly,omitempty"`
+	// Encryption is set for clusters encrypted at rest (ADR 0071). It is not
+	// secret; key material never travels in MemberConfig.
+	Encryption *EncryptionConfig `json:"encryption,omitempty"`
 }
 
 // Certificate contains a PEM certificate and its private key.
@@ -123,6 +126,9 @@ type Status struct {
 	// Resources is what the container can currently use, read at request
 	// time. Nil from agents that predate the field or could read nothing.
 	Resources *ContainerResources `json:"resources,omitempty"`
+	// Encryption is the member's at-rest encryption state; nil for
+	// unencrypted clusters and agents that predate ADR 0071.
+	Encryption *EncryptionStatus `json:"encryption,omitempty"`
 }
 
 // ProxyServingProof is a native serving observation from one exact Swarm task.

@@ -65,6 +65,7 @@ Decision priorities are: **(1) database correctness and recoverability, (2) simp
 | [0068](0068-temporal-zerops.md) | Temporal on Zerops private IPv6 |
 | [0069](0069-proxysql-serving-scale-and-resource-changes.md) | ProxySQL serving-preserving replica and resource changes |
 | [0070](0070-agent-heartbeats-and-platform-read-budget.md) | Agent heartbeats and a platform read budget |
+| [0071](0071-encryption-at-rest.md) | Encryption at rest: agent-side key broker, pluggable KMS, automatic/manual unlock, encrypted backups |
 
 ## References and verification
 

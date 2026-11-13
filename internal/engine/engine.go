@@ -245,12 +245,14 @@ type Context struct {
 	Operation *domain.Operation
 	Backend   infra.Backend
 	Secrets   SecretStore
-	Store     ClusterStore
-	Events    Recorder
-	Agents    AgentDialer
-	Artifact  ArtifactSource
-	Logger    *slog.Logger
-	Clock     Clock
+	// Encryption is nil when the installation has no encryption wiring (tests).
+	Encryption EncryptionSource
+	Store      ClusterStore
+	Events     Recorder
+	Agents     AgentDialer
+	Artifact   ArtifactSource
+	Logger     *slog.Logger
+	Clock      Clock
 	// ObservationEpoch is unique per CP process and shared with the API.
 	// Availability embeddings must supply the same nonempty value to both;
 	// timestamps alone cannot distinguish old snapshots after clock steps.
