@@ -61,8 +61,6 @@ const (
 	// a running, unlocked agent.
 	BrokerCAFile    = "broker-ca.pem"
 	BrokerTokenFile = "broker-token"
-	// PSMDBSecretPath is the per-cluster PSMDB master-key path below the mount.
-	PSMDBSecretPath = "psmdb/master"
 )
 
 // CRKSize is the cluster root key length in bytes.
@@ -73,7 +71,6 @@ const (
 	PurposeKV         = "karakoram/kv/v1"
 	PurposePgBackRest = "karakoram/backup/pgbackrest/v1"
 	PurposeXtraBackup = "karakoram/backup/xtrabackup/v1"
-	PurposePBMSSEC    = "karakoram/backup/pbm-ssec/v1"
 )
 
 const kcvLabel = "karakoram key check v1"

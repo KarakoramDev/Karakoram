@@ -17,6 +17,7 @@ const (
 	EncryptionUnlockPath   = "/internal/agent/v1/encryption/unlock"
 	EncryptionKVPath       = "/internal/agent/v1/encryption/kv"
 	EncryptionKVDeletePath = "/internal/agent/v1/encryption/kv/delete"
+	EncryptionKVPathsPath  = "/internal/agent/v1/encryption/paths"
 )
 
 // Error codes returned in the JSON error body of the encryption endpoints.
@@ -65,6 +66,7 @@ type EncryptionKeyringEntry struct {
 // EncryptionUnlockRequest asks for delegations for the listed keyring entries.
 type EncryptionUnlockRequest struct {
 	Entries []string `json:"entries"`
+	Session string   `json:"session,omitempty"`
 }
 
 // EncryptionUnlockResponse carries one single-use delegation per entry.
@@ -97,6 +99,12 @@ type EncryptionKVList struct {
 	Records []EncryptionKVRecord `json:"records"`
 }
 
+// EncryptionKVPaths is the authoritative mount catalogue, including retained
+// tombstones and imported owners. No key material is returned.
+type EncryptionKVPaths struct {
+	Paths []string `json:"paths"`
+}
+
 // EncryptionKVPut stores Version of Mount/Path. Version must be exactly the
 // current version + 1; CAS, when set, must equal the current version (0 for
 // "must not exist"). The control plane rejects anything else with conflict.
@@ -119,6 +127,8 @@ type EncryptionKVDelete struct {
 
 // EncryptionStatus is the member-local encryption state in Status.
 type EncryptionStatus struct {
+	// Session identifies this agent process for manual-unlock delegation binding.
+	Session string `json:"session,omitempty"`
 	// State is one of encryption.State*.
 	State string `json:"state"`
 	// Reason is a short, secret-free explanation for non-Unlocked states.

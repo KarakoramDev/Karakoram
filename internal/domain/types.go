@@ -315,8 +315,9 @@ type AgentStatus struct {
 	Message       string    `json:"message,omitempty"`
 	// Encryption is the agent's at-rest encryption state (encryption.State*);
 	// empty for unencrypted clusters and agents that predate ADR 0071.
-	Encryption       string `json:"encryption,omitempty"`
-	EncryptionReason string `json:"encryptionReason,omitempty"`
+	Encryption        string `json:"encryption,omitempty"`
+	EncryptionReason  string `json:"encryptionReason,omitempty"`
+	EncryptionSession string `json:"encryptionSession,omitempty"`
 }
 
 // Connection contains password-free connection discovery information.
@@ -507,6 +508,8 @@ type Backup struct {
 	PBMName     string `json:"pbmName,omitempty"`
 	Provider    string `json:"provider,omitempty"`
 	Location    string `json:"location,omitempty"`
+	// EncryptionEntry identifies the keyring entry needed to recover this backup.
+	EncryptionEntry string `json:"encryptionEntry,omitempty"`
 	// Postgres records pgBackRest's immutable set and dependency metadata.
 	Postgres *PostgresBackup `json:"postgres,omitempty"`
 	MySQL    *MySQLBackup    `json:"mysql,omitempty"`

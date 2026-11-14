@@ -34,7 +34,9 @@ type KMSProvider struct {
 	Config      json.RawMessage `json:"config"`
 	Description string          `json:"description,omitempty"`
 	// Credential enables automatic mode; nil for manual-only providers.
-	Credential []byte `json:"-"`
+	Credential           []byte   `json:"-"`
+	CredentialConfigured bool     `json:"credentialConfigured"`
+	UsedBy               []string `json:"usedBy"`
 	// Key is the last verified key identity.
 	Key         *KMSKeyIdentity `json:"key,omitempty"`
 	VerifiedAt  *time.Time      `json:"verifiedAt,omitempty"`
@@ -54,7 +56,7 @@ type KMSKeyIdentity struct {
 // KeyringEntry is one wrapped cluster root key of a cluster's keyring.
 // Wrapped is KMS ciphertext; it is never returned by the API.
 type KeyringEntry struct {
-	// ID is unique within the installation (e.g. "<clusterUID>-1").
+	// ID is the original key ID, preserved across owners on import.
 	ID string `json:"id"`
 	// ClusterUID is the identity the wrap is bound to (encryption.WrapAAD).
 	ClusterUID string `json:"clusterUid"`
