@@ -60,6 +60,8 @@ type Delegation struct {
 
 // Keystore is an opened KMS provider on the control plane.
 type Keystore interface {
+	// Close clears credentials and releases idle connections.
+	Close() error
 	// Identity reports the key identity and doubles as the health probe.
 	Identity(ctx context.Context) (KeyIdentity, error)
 	// Wrap encrypts plaintext under the newest key version, binding aad.
@@ -93,8 +95,10 @@ type Plugin struct {
 	// credential; the plugin must not retain it beyond the Keystore's lifetime.
 	Open func(ctx context.Context, public json.RawMessage, credential []byte) (Keystore, error)
 	// Redeem runs on the member agent: it turns a Delegation handle into the
-	// plaintext key using only the public configuration. Callers zero the result.
-	Redeem func(ctx context.Context, public json.RawMessage, handle []byte) ([]byte, error)
+	// plaintext key using only the public configuration. It must authenticate
+	// the supplied aad binding, returning ErrKeyMismatch on mismatch.
+	// Callers zero the result.
+	Redeem func(ctx context.Context, public json.RawMessage, handle, aad []byte) ([]byte, error)
 }
 
 var (

@@ -22,6 +22,7 @@ import (
 	temporalagent "github.com/KarakoramDev/Karakoram/internal/agent/temporal"
 	weaviateagent "github.com/KarakoramDev/Karakoram/internal/agent/weaviate"
 	"github.com/KarakoramDev/Karakoram/internal/auth"
+	_ "github.com/KarakoramDev/Karakoram/internal/kms/plugins"
 	"github.com/KarakoramDev/Karakoram/internal/relay"
 	"github.com/KarakoramDev/Karakoram/internal/secrets"
 	"github.com/KarakoramDev/Karakoram/internal/server"
