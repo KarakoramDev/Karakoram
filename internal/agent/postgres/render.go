@@ -74,8 +74,12 @@ func pgQuote(v string) string {
 func sqlQuote(v string) string   { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
 func sqlIdent(v string) string   { return `"` + strings.ReplaceAll(v, `"`, `""`) + `"` }
 func shellQuote(v string) string { return "'" + strings.ReplaceAll(v, "'", `'"'"'`) + "'" }
-func pgbackrestCommand(p paths, name string) string {
-	return "/usr/bin/pgbackrest --config=" + shellQuote(filepath.Join(p.root, name))
+func pgbackrestCommand(s pgspec.Spec, p paths, name string) string {
+	binary := "/usr/bin/pgbackrest"
+	if s.Encryption != nil {
+		binary = shellQuote(filepath.Join(p.root, "pgbackrest-child"))
+	}
+	return binary + " --config=" + shellQuote(filepath.Join(p.root, name))
 }
 func archiveTimeout(s pgspec.Spec) int {
 	if s.Backup != nil && s.Backup.ArchiveTimeoutSeconds > 0 {
@@ -111,7 +115,28 @@ func parameters(s pgspec.Spec, p paths) map[string]any {
 		m["wal_level"] = "logical"
 	}
 	if s.Backup != nil {
-		m["archive_command"] = pgbackrestCommand(p, "pgbackrest.conf") + " --stanza=" + shellQuote(s.Backup.Repository.Stanza) + " archive-push %p"
+		m["archive_command"] = pgbackrestCommand(s, p, "pgbackrest.conf") + " --stanza=" + shellQuote(s.Backup.Repository.Stanza) + " archive-push %p"
+	}
+	if s.Encryption != nil {
+		libraries := []string{}
+		if s.Citus != nil {
+			libraries = append(libraries, "citus")
+		}
+		libraries = append(libraries, "pg_tde")
+		for _, library := range s.Postgres.SharedPreloadLibraries {
+			if library != "pg_tde" && library != "citus" {
+				libraries = append(libraries, library)
+			}
+		}
+		m["shared_preload_libraries"] = strings.Join(libraries, ",")
+		m["pg_tde.cipher"] = "aes_256"
+		m["pg_tde.wal_encrypt"] = "on"
+		m["pg_tde.enforce_encryption"] = "on"
+		m["default_table_access_method"] = "tde_heap"
+		if s.Backup != nil {
+			command := pgbackrestCommand(s, p, "pgbackrest.conf") + " --stanza=" + shellQuote(s.Backup.Repository.Stanza) + " archive-push %%p"
+			m["archive_command"] = wrapTDE(command, filepath.Join(s.BinDir, "pg_tde_archive_decrypt"))
+		}
 	}
 	if s.Bootstrap != nil && s.Bootstrap.Method == "restore" && s.Bootstrap.Restore != nil && (s.Backup == nil || s.Backup.Repository.Path != s.Bootstrap.Restore.Source.Path) {
 		m["archive_mode"] = "off"
@@ -138,6 +163,11 @@ func hba(s pgspec.Spec) []string {
 	kind := "host"
 	if s.Postgres.RequireTLS {
 		kind = "hostssl"
+	}
+	if s.Encryption != nil {
+		for _, peer := range s.Peers {
+			lines = append(lines, "hostssl postgres "+s.Replication.Username+" "+peer.Host+" scram-sha-256")
+		}
 	}
 	for _, c := range cidrs {
 		if s.Topology == pgspec.TopologyHA || s.ServerCert != nil {
@@ -167,6 +197,9 @@ func renderPostgres(s pgspec.Spec, p paths) string {
 func repositoryLines(b *strings.Builder, index int, r pgspec.Repository, p paths, caFile string) {
 	line := func(k string, v any) { fmt.Fprintf(b, "repo%d-%s=%v\n", index, k, v) }
 	line("type", "s3")
+	if r.EncryptionEntry != "" {
+		line("cipher-type", "aes-256-cbc")
+	}
 	line("path", r.Path)
 	line("s3-endpoint", r.S3.Endpoint)
 	line("s3-bucket", r.S3.Bucket)
@@ -190,10 +223,17 @@ func repositoryLines(b *strings.Builder, index int, r pgspec.Repository, p paths
 }
 
 func renderRepository(r pgspec.Repository, p paths, caFile, username string) string {
+	return renderRepositoryIndex(r, p, caFile, username, 1)
+}
+
+func renderRepositoryIndex(r pgspec.Repository, p paths, caFile, username string, index int) string {
 	var b strings.Builder
 	line := func(k string, v any) { fmt.Fprintf(&b, "%s=%v\n", k, v) }
 	b.WriteString("[global]\n")
-	repositoryLines(&b, 1, r, p, caFile)
+	repositoryLines(&b, index, r, p, caFile)
+	if r.EncryptionEntry != "" {
+		line("checksum-page", "n")
+	}
 	line("expire-auto", "n")
 	line("log-level-console", "warn")
 	line("log-level-file", "off")
@@ -222,6 +262,10 @@ func restoreArgs(s pgspec.Spec, p paths) ([]string, error) {
 		target = stamp.UTC().Format("2006-01-02 15:04:05.999999-07:00")
 	}
 	args := []string{"--config=" + filepath.Join(p.root, "pgbackrest-restore.conf"), "--stanza=" + r.Source.Stanza, "--pg1-path=" + p.pgdata, "--delta", "--target-action=promote"}
+	if s.Encryption != nil {
+		command := pgbackrestCommand(s, p, "pgbackrest-restore.conf") + " --repo=256 --stanza=" + shellQuote(r.Source.Stanza) + " archive-get %%f %%p"
+		args = append(args, "--repo=256", "--recovery-option=restore_command="+wrapTDE(command, filepath.Join(s.BinDir, "pg_tde_restore_encrypt")))
+	}
 	if s.Backup == nil || s.Backup.Repository.Path != r.Source.Path {
 		args = append(args, "--archive-mode=off")
 	}
@@ -282,17 +326,32 @@ func renderPatroni(s pgspec.Spec, p paths) (string, error) {
 	// Keep Patroni's native initdb/password/bootstrap lifecycle, but consume
 	// first-initialization authorization before the real binary can run.
 	pg["bin_name"] = map[string]string{"initdb": filepath.Join(p.root, "bootstrap-initdb.sh")}
+	if s.Encryption != nil {
+		pg["bin_name"] = map[string]string{
+			"initdb":        filepath.Join(p.root, "bootstrap-initdb.sh"),
+			"pg_basebackup": filepath.Join(p.root, "pg_tde_basebackup"),
+			"pg_rewind":     filepath.Join(p.root, "pg_tde_rewind"),
+		}
+		pg["basebackup"] = []any{map[string]string{"encrypt-wal": "aes_256"}}
+	}
 	// Local management and replication probes use the private socket. A wildcard
 	// TCP listen address is not a certificate identity; remote replication still
 	// uses the advertised member hostname with verify-full authentication.
 	pg["use_unix_socket"] = true
 	pg["use_unix_socket_repl"] = true
 	if s.Backup != nil {
-		command := pgbackrestCommand(p, "pgbackrest.conf") + " --stanza=" + shellQuote(s.Backup.Repository.Stanza)
+		command := pgbackrestCommand(s, p, "pgbackrest.conf") + " --stanza=" + shellQuote(s.Backup.Repository.Stanza)
 		pg["recovery_conf"] = map[string]string{"restore_command": command + " archive-get %f %p"}
+		if s.Encryption != nil {
+			pg["recovery_conf"] = map[string]string{"restore_command": wrapTDE(command+" archive-get %%f %%p", filepath.Join(s.BinDir, "pg_tde_restore_encrypt"))}
+		}
 		if s.Postgres.PgBackRestReplicas {
 			pg["create_replica_methods"] = []string{"pgbackrest", "basebackup"}
-			pg["pgbackrest"] = map[string]any{"command": command + " --delta --type=standby restore", "keep_data": true, "no_params": true, "no_leader": true}
+			replicaCommand := pgbackrestReplicaCommand(s, p)
+			if s.Encryption != nil {
+				replicaCommand = filepath.Join(p.root, "replica-restore.sh")
+			}
+			pg["pgbackrest"] = map[string]any{"command": replicaCommand, "keep_data": true, "no_params": true, "no_leader": true}
 		}
 	}
 	if s.Bootstrap != nil && s.Bootstrap.Method == "restore" {
@@ -382,6 +441,22 @@ func render(s pgspec.Spec, p paths, statements []string) ([]renderedFile, error)
 	files = append(files, renderedFile{"postgresql.conf", renderPostgres(s, p), false}, renderedFile{"pg_hba.conf", strings.Join(hba(s), "\n") + "\n", false}, renderedFile{"roles.sql", rolesSQL, false})
 	pass := strings.NewReplacer(`\`, `\\`, ":", `\:`)
 	files = append(files, renderedFile{"backup.pgpass", "*:5432:*:" + pass.Replace(s.Superuser.Username) + ":" + pass.Replace(s.Superuser.Password) + "\n", false})
+	if s.Encryption != nil {
+		bootstrapSQL, err := encryptionBootstrapSQL(s, p)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files,
+			renderedFile{"encryption-bootstrap.sql", bootstrapSQL, false},
+			renderedFile{"pgbackrest-child", encryptedPgBackRestScript(s), true},
+			renderedFile{"bootstrap-encryption.sh", encryptionBootstrapScript(s, p), true},
+			renderedFile{"pg_tde_basebackup", encryptionToolScript(s, p, "pg_tde_basebackup"), true},
+			renderedFile{"pg_tde_rewind", encryptionToolScript(s, p, "pg_tde_rewind"), true},
+		)
+		if s.Backup != nil && s.Postgres.PgBackRestReplicas {
+			files = append(files, renderedFile{"replica-restore.sh", "#!/bin/sh\nset -eu\numask 077\n" + encryptionClearPendingScript(p) + pgbackrestReplicaCommand(s, p) + "\n" + encryptionReceiptScript(p), true})
+		}
+	}
 	if s.Backup != nil {
 		config := renderRepository(s.Backup.Repository, p, "s3-ca.pem", s.Superuser.Username)
 		var extra strings.Builder
@@ -399,17 +474,24 @@ func render(s pgspec.Spec, p paths, statements []string) ([]renderedFile, error)
 		}
 	}
 	if s.Bootstrap != nil && s.Bootstrap.Method == "restore" {
-		files = append(files, renderedFile{"pgbackrest-restore.conf", renderRepository(s.Bootstrap.Restore.Source, p, "restore-s3-ca.pem", s.Superuser.Username), false})
+		files = append(files, renderedFile{"pgbackrest-restore.conf", renderRestoreRepository(s.Bootstrap.Restore.Source, p, "restore-s3-ca.pem", s.Superuser.Username), false})
 		if s.Bootstrap.Restore.Source.S3.CAPEM != "" {
 			files = append(files, renderedFile{"restore-s3-ca.pem", s.Bootstrap.Restore.Source.S3.CAPEM, false})
 		}
-		cmd := "#!/bin/sh\nset -eu\numask 077\nexport PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\n/usr/bin/pgbackrest"
+		cmd := "#!/bin/sh\nset -eu\numask 077\n"
+		if s.Encryption != nil {
+			cmd += encryptionClearPendingScript(p)
+		}
+		cmd += "export PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\n/usr/bin/pgbackrest"
 		args, err := restoreArgs(s, p)
 		if err != nil {
 			return nil, err
 		}
 		for _, a := range args {
 			cmd += " " + shellQuote(a)
+		}
+		if s.Encryption != nil {
+			cmd += "\n" + encryptionReceiptScript(p)
 		}
 		marker := filepath.Join(p.root, "bootstrap-generation.json")
 		cmd += "\nprintf '%s\\n' " + shellQuote(strconv.Itoa(s.Bootstrap.Generation)) + " > " + shellQuote(marker+".tmp")
@@ -440,4 +522,14 @@ func render(s pgspec.Spec, p paths, statements []string) ([]renderedFile, error)
 		files = append(files, renderedFile{"bootstrap-roles.sh", script, true})
 	}
 	return files, nil
+}
+
+func pgbackrestReplicaCommand(s pgspec.Spec, p paths) string {
+	command := pgbackrestCommand(s, p, "pgbackrest.conf") + " --stanza=" + shellQuote(s.Backup.Repository.Stanza)
+	replica := command + " --delta --type=standby"
+	if s.Encryption != nil {
+		restore := wrapTDE(command+" archive-get %%f %%p", filepath.Join(s.BinDir, "pg_tde_restore_encrypt"))
+		replica += " " + shellQuote("--recovery-option=restore_command="+restore)
+	}
+	return replica + " restore"
 }

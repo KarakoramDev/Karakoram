@@ -493,6 +493,7 @@ func actionJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
+	e.encryptionRoutes(mux, n)
 	e.sqlBootstrapRoute(mux, n)
 	e.backupRoutes(mux, n)
 	e.accessRoutes(mux, n)

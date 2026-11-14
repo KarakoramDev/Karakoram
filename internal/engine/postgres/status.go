@@ -187,7 +187,7 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 	for i, m := range s.Members {
 		observation := liveMembers[i]
 		st := observation.status
-		if m.Role == "data" && m.Group == 0 && observation.agentHealthy && observation.err == nil && st.Running && (st.Role == "primary" || st.Role == "standalone") {
+		if m.Role == "data" && m.Group == 0 && observation.agentHealthy && observation.err == nil && encryptionObservationReady(rc, observation.agent.Encryption) && st.Running && (st.Role == "primary" || st.Role == "standalone") {
 			primaryHost = m.Name
 			primaryCount++
 		}
@@ -245,7 +245,9 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 		if member.Agent.Healthy {
 			st, e := observation.status, observation.err
 			if e == nil {
-				observations[m.Name] = st
+				if m.Role != "data" || encryptionObservationReady(rc, observation.agent.Encryption) {
+					observations[m.Name] = st
+				}
 				capabilities := pgspec.HealthCapabilities{}
 				if st.HealthCapabilities != nil {
 					capabilities = *st.HealthCapabilities
@@ -288,7 +290,6 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 				if st.Version != "" && m.Role == "data" {
 					member.Version = st.Version
 				}
-				writer = writer || st.Running && (st.Role == "primary" || st.Role == "standalone")
 				if st.DataRecoveryRequired {
 					dataIssues = append(dataIssues, m.Name)
 					member.Health = false
@@ -436,6 +437,14 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 			member.Health = member.Health && runtime != nil && (runtime.Status == infra.StatusRunning || runtime.Status == infra.StatusActive)
 		}
 		engine.ApplyAgentDiagnostic(&member, observation.agent.Error)
+		if m.Role == "data" {
+			engine.ApplyAgentEncryption(&member, observation.agent.Encryption)
+			if !encryptionObservationReady(rc, observation.agent.Encryption) {
+				member.Health = false
+			}
+			st := observation.status
+			writer = writer || observation.agentHealthy && observation.err == nil && encryptionObservationReady(rc, observation.agent.Encryption) && st.Running && (st.Role == "primary" || st.Role == "standalone")
+		}
 		if m.Role == "data" {
 			processConditions = append(processConditions, engine.ApplyProcessDiagnostics(&member, observation.agent.Processes, "", now(rc))...)
 		}

@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Karakoram Authors
+
+package postgres
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/KarakoramDev/Karakoram/internal/agentapi"
+	"github.com/KarakoramDev/Karakoram/internal/domain"
+	"github.com/KarakoramDev/Karakoram/internal/encryption"
+	"github.com/KarakoramDev/Karakoram/internal/engine"
+)
+
+func TestEncryptionVersionsAndTopologies(t *testing.T) {
+	p := New(Options{})
+	for _, version := range []string{"16.15.1", "17.11.1", "18.6.1"} {
+		for _, topology := range []string{"single", "ha", "distributed"} {
+			spec := domain.ClusterSpec{Version: version, Topology: domain.Topology{Type: topology}, Encryption: &domain.EncryptionSpec{}}
+			err := p.ValidateEncryption(spec)
+			if strings.HasPrefix(version, "16.") {
+				var field *engine.ValidationError
+				if !errors.As(err, &field) || field.Field != "spec.encryption" || !strings.Contains(err.Error(), version) {
+					t.Fatalf("missing version/field rejection: %v", err)
+				}
+				err = p.Validate(t.Context(), nil, &domain.Cluster{Name: "demo", Spec: spec})
+				if !errors.As(err, &field) || field.Field != "spec.encryption" {
+					t.Fatalf("ordinary validation lost the encryption field: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("%s/%s: %v", version, topology, err)
+			}
+		}
+	}
+	if err := p.ValidateEncryption(domain.ClusterSpec{Version: "16.15.1"}); err != nil {
+		t.Fatal("unencrypted PG16 changed", err)
+	}
+}
+
+func TestEncryptionMajorUpgradeGate(t *testing.T) {
+	p, rc, _ := setup(t, "single")
+	old := *rc.Cluster
+	old.Spec.Encryption = &domain.EncryptionSpec{}
+	next := old
+	next.Spec.Version = "18.6.1"
+	err := p.Validate(t.Context(), &old, &next)
+	var field *engine.ValidationError
+	const message = "major-version upgrade of encrypted clusters is not supported in this release; restore a logical copy into a new encrypted cluster"
+	if !errors.As(err, &field) || field.Field != "spec.version" || field.Message != message {
+		t.Fatalf("missing encrypted major-upgrade gate: %v", err)
+	}
+	// The existing unencrypted adjacent-major validation is unchanged.
+	old.Spec.Encryption, next.Spec.Encryption = nil, nil
+	if err := p.Validate(t.Context(), &old, &next); err != nil {
+		t.Fatal("unencrypted major upgrade changed", err)
+	}
+	// Encrypted same-major updates remain supported.
+	old.Spec.Version, next.Spec.Version = "17.10.1", "17.11.1"
+	old.Spec.Encryption, next.Spec.Encryption = &domain.EncryptionSpec{}, &domain.EncryptionSpec{}
+	if err := p.Validate(t.Context(), &old, &next); err != nil {
+		t.Fatal("encrypted minor upgrade changed", err)
+	}
+}
+
+type postgresEncryptionSource struct{}
+
+func (postgresEncryptionSource) MemberEncryption(context.Context, *domain.Cluster) (*agentapi.EncryptionConfig, error) {
+	return &agentapi.EncryptionConfig{Active: "entry-1"}, nil
+}
+
+func TestEncryptedMemberConfigurationAndPackages(t *testing.T) {
+	for _, topology := range []string{"single", "ha"} {
+		t.Run(topology, func(t *testing.T) {
+			p, rc, _ := setup(t, topology)
+			s := converge(t, p, rc)
+			rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+			rc.Encryption = postgresEncryptionSource{}
+			for _, member := range s.Members {
+				cfg, err := p.MemberConfig(t.Context(), rc, member.Name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if member.Role != "data" {
+					if cfg.Encryption != nil {
+						t.Fatalf("proxy %s received database encryption", member.Name)
+					}
+					continue
+				}
+				if cfg.Encryption == nil || cfg.Encryption.Active != "entry-1" {
+					t.Fatalf("member %s omitted encryption", member.Name)
+				}
+				runtime, err := p.runtimeSpec(rc, member)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prepare := strings.Join(runtime.Prepare, "\n")
+				if !strings.Contains(prepare, "percona-pgbackrest='1:2.60.0-1+4.7.noble'") || strings.Contains(prepare, "percona-pgbackrest='1:2.59.1-1.noble'") {
+					t.Fatal("encrypted member would install an unsafe pgBackRest version")
+				}
+			}
+			rc.Cluster.Spec.Encryption = nil
+			runtime, err := p.runtimeSpec(rc, s.data()[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.Join(runtime.Prepare, "\n"), "percona-pgbackrest='1:2.59.1-1.noble'") {
+				t.Fatal("unencrypted package pin changed")
+			}
+		})
+	}
+}
+
+func TestRestoreEncryptionBoundaryAndProvenance(t *testing.T) {
+	for _, sourceEncrypted := range []bool{false, true} {
+		for _, targetEncrypted := range []bool{false, true} {
+			p, rc, _ := backupFixture(t, "single")
+			if targetEncrypted {
+				rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+			}
+			backup := &domain.Backup{
+				Namespace: "default", Cluster: "source", Name: "base",
+				Provider: "postgres", Storage: "archive", Phase: domain.PhaseSucceeded,
+				SourceVersion: rc.Cluster.Spec.Version,
+				Postgres:      &domain.PostgresBackup{Label: "20261017-021859F", Repository: "prefix/source"},
+			}
+			if sourceEncrypted {
+				backup.EncryptionEntry = "source-entry"
+			}
+			if err := rc.Store.CreateBackup(t.Context(), backup); err != nil {
+				t.Fatal(err)
+			}
+			_, restore, err := p.resolveRestore(t.Context(), rc, restoreSource{Namespace: "default", Cluster: "source", Backup: "base"})
+			if sourceEncrypted != targetEncrypted {
+				var field *engine.ValidationError
+				if !errors.As(err, &field) || field.Field != "spec.encryption" || !strings.Contains(err.Error(), "pg_dump/pg_restore") {
+					t.Fatalf("missing logical migration rejection: %v", err)
+				}
+			} else if err != nil || restore.Source.EncryptionEntry != backup.EncryptionEntry {
+				t.Fatalf("source repository key provenance changed: %+v %v", restore.Source, err)
+			}
+		}
+	}
+}
+
+func TestEncryptedDistributedMemberConfigurations(t *testing.T) {
+	p, rc, _, _ := setupDistributed(t, 1)
+	s := converge(t, p, rc)
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+	rc.Encryption = postgresEncryptionSource{}
+	for _, member := range s.Members {
+		cfg, err := p.MemberConfig(t.Context(), rc, member.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if member.Role != "data" {
+			if cfg.Encryption != nil {
+				t.Fatalf("distributed proxy %s received database keys", member.Name)
+			}
+			continue
+		}
+		if cfg.Encryption == nil || cfg.Encryption.Active != "entry-1" {
+			t.Fatalf("distributed member %s omitted encryption", member.Name)
+		}
+	}
+}
+
+func TestEncryptedBackupDeletionRequiresUnlockedMember(t *testing.T) {
+	p, rc, backend := setup(t, "single")
+	s := converge(t, p, rc)
+	member := s.data()[0].Name
+	backend.genericOverrides = map[string]agentapi.Status{}
+	for _, state := range []string{encryption.StateLocked, encryption.StateUnlocking, encryption.StateKMSUnreachable, encryption.StateUnlocked} {
+		backend.genericOverrides[member] = agentapi.Status{Encryption: &agentapi.EncryptionStatus{State: state}}
+		err := requireUnlockedBackupMember(t.Context(), rc, member)
+		if state == encryption.StateUnlocked {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if !errors.Is(err, engine.ErrUnavailable) || !strings.Contains(err.Error(), "encrypted backup deletion needs an unlocked member") {
+			t.Fatalf("locked member was not rejected retryably: %v", err)
+		}
+	}
+}
+
+func TestEncryptedRetainedDeletionPreservesInventory(t *testing.T) {
+	p, rc, _ := backupFixture(t, "single")
+	backup := &domain.Backup{
+		Namespace: "default", Cluster: rc.Cluster.Name, Name: "retained", Storage: "archive",
+		EncryptionEntry: "entry-1",
+		Postgres:        &domain.PostgresBackup{Label: "20261017-021859F", Repository: "prefix/postgres/default/demo-retired"},
+	}
+	if err := rc.Store.CreateBackup(t.Context(), backup); err != nil {
+		t.Fatal(err)
+	}
+	storage, err := p.backupStorage(t.Context(), rc, backup.Storage, backup.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.DeleteRetainedBackup(t.Context(), *storage, *backup)
+	if !errors.Is(err, engine.ErrConflict) || !strings.Contains(err.Error(), "delete the whole repository") {
+		t.Fatalf("encrypted retained set deletion not refused: %v", err)
+	}
+	if _, err = rc.Store.GetBackup(t.Context(), rc.Cluster.Ref(), backup.Name); err != nil {
+		t.Fatal("encrypted backup inventory was removed", err)
+	}
+}
+
+func TestEncryptedStatusRequiresUnlockedData(t *testing.T) {
+	for _, state := range []string{"", encryption.StateLocked, encryption.StateUnlocking, "unknown", encryption.StateUnlocked} {
+		t.Run(state, func(t *testing.T) {
+			p, rc, b := setup(t, "single")
+			s := converge(t, p, rc)
+			rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+			b.genericOverrides = map[string]agentapi.Status{}
+			for _, m := range s.data() {
+				report := &agentapi.EncryptionStatus{State: state}
+				if state == "" {
+					report = nil
+				}
+				b.genericOverrides[m.Name] = agentapi.Status{ConfigVersion: m.ConfigVersion, Encryption: report}
+			}
+			status, err := p.Status(t.Context(), rc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state != encryption.StateUnlocked {
+				if status.Phase == domain.PhaseReady {
+					t.Fatal("locked or unknown member counted Ready")
+				}
+				for _, m := range status.Members {
+					if m.Set == "postgres" && m.Health {
+						t.Fatalf("native health overrode encryption fence: %+v", m)
+					}
+				}
+			} else if status.Phase != domain.PhaseReady {
+				t.Fatalf("unlocked member not Ready: %+v", status)
+			}
+		})
+	}
+}
+
+func TestEncryptionVersionSupportMatchesValidation(t *testing.T) {
+	p := New(Options{})
+	for _, version := range []string{"", "16.15.1", "17.11.1", "18.6.1"} {
+		valid := p.ValidateEncryption(domain.ClusterSpec{Version: version, Encryption: &domain.EncryptionSpec{}}) == nil
+		if p.SupportsEncryption(version) != valid {
+			t.Fatalf("catalog and validation disagree for %q", version)
+		}
+	}
+}
+
+func TestEncryptedLockedLeaderCannotServeProxyWriter(t *testing.T) {
+	p, rc, b := setup(t, "ha")
+	s := converge(t, p, rc)
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+	b.genericOverrides = map[string]agentapi.Status{}
+	for _, m := range s.data() {
+		st, err := live(t.Context(), rc, m.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := encryption.StateUnlocked
+		if st.Role == "primary" {
+			state = encryption.StateLocked
+		}
+		b.genericOverrides[m.Name] = agentapi.Status{ConfigVersion: m.ConfigVersion, Encryption: &agentapi.EncryptionStatus{State: state}}
+	}
+	status, err := p.Status(t.Context(), rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Phase == domain.PhaseReady {
+		t.Fatal("locked leader counted as a writer")
+	}
+	for _, member := range status.Members {
+		if (member.Set == "proxy" || member.Role == "primary") && member.Health {
+			t.Fatalf("locked primary advertised a serving writer: %+v", member)
+		}
+	}
+}

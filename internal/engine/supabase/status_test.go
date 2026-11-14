@@ -213,6 +213,7 @@ type gatewayInstanceFixture struct {
 	hung         bool
 	observations int
 	processes    map[string]agentapi.ProcessStatus
+	encryption   *agentapi.EncryptionStatus
 	server       *httptest.Server
 }
 
@@ -232,7 +233,7 @@ func newGatewayInstanceFixture(t *testing.T, member string, version int64, tlsCo
 		}
 		switch r.URL.Path {
 		case "/v1/status":
-			json.NewEncoder(w).Encode(agentapi.Status{ConfigVersion: f.version, Processes: f.processes})
+			json.NewEncoder(w).Encode(agentapi.Status{ConfigVersion: f.version, Processes: f.processes, Encryption: f.encryption})
 		case "/v1/supabase/status":
 			var request struct{}
 			_ = json.NewDecoder(r.Body).Decode(&request)
@@ -476,5 +477,25 @@ func TestSupabaseReadyPreservesSlotRetentionReason(t *testing.T) {
 		if condition.Type == "Ready" && (condition.Status != "False" || condition.Reason != "SlotWALRetention") {
 			t.Fatalf("component outage hid the database slot blocker: %+v", condition)
 		}
+	}
+}
+
+func TestStatelessReadinessIgnoresStaleEncryptionReport(t *testing.T) {
+	p, rc, backend := setupProvider(t)
+	convergeProvider(t, p, rc)
+	state, err := loadState(rc.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := state.Members["gateway"]
+	a := newGatewayInstanceFixture(t, m.Name, m.ConfigVersion, nil)
+	a.encryption = &agentapi.EncryptionStatus{State: "Locked"}
+	rc.Backend = &gatewayInventoryBackend{testBackend: backend, instances: []infra.Container{
+		{ID: "allocation-a", Hostname: "gateway-a", Status: infra.ContainerRunning},
+	}}
+	rc.Agents = gatewayInstanceAgents{AgentDialer: rc.Agents, member: m.Name, instances: map[string]*gatewayInstanceFixture{"gateway-a": a}}
+	status, err := componentStatus(t.Context(), rc, m)
+	if err != nil || !status.Ready || status.agent.Encryption != "" {
+		t.Fatalf("stateless member gated on database keys: %+v %v", status, err)
 	}
 }

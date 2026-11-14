@@ -87,6 +87,9 @@ func (p *Core) resolveRestore(ctx context.Context, rc *engine.Context, source re
 	if !b.ProviderMatches(rc.Cluster.Spec.Provider) {
 		return nil, pgspec.Restore{}, engine.Invalid("restore requires exactly matching source and target providers")
 	}
+	if (b.EncryptionEntry != "") != (rc.Cluster.Spec.Encryption != nil) {
+		return nil, pgspec.Restore{}, engine.InvalidField("spec.encryption", "PhysicalRestoreMismatch", "physical restore cannot cross the encryption boundary; use pg_dump/pg_restore for a logical migration into a new cluster")
+	}
 	if b.Phase != domain.PhaseSucceeded || b.Postgres == nil || b.Postgres.Label == "" || b.Postgres.Repository == "" {
 		return nil, pgspec.Restore{}, engine.Invalid("source backup has no consistent pgBackRest set")
 	}
@@ -115,6 +118,7 @@ func (p *Core) resolveRestore(ctx context.Context, rc *engine.Context, source re
 		return nil, pgspec.Restore{}, err
 	}
 	repo, err := repository(storage, b.Postgres.Repository)
+	repo.EncryptionEntry = b.EncryptionEntry
 	return b, pgspec.Restore{Source: repo, Set: b.Postgres.Label, TargetTime: source.Time, TargetName: b.Postgres.RestorePoint}, err
 }
 

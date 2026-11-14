@@ -124,9 +124,11 @@ type S3 struct {
 
 // Repository identifies one pgBackRest repository/stanza.
 type Repository struct {
-	S3     S3     `json:"s3"`
-	Path   string `json:"path"`
-	Stanza string `json:"stanza"`
+	// EncryptionEntry identifies the keyring entry protecting this repository.
+	EncryptionEntry string `json:"encryptionEntry,omitempty"`
+	S3              S3     `json:"s3"`
+	Path            string `json:"path"`
+	Stanza          string `json:"stanza"`
 }
 
 // Backup configures WAL archiving and backups on data members.
@@ -197,6 +199,8 @@ type Proxy struct {
 
 // Spec is the PostgreSQL engine payload for one member.
 type Spec struct {
+	// Encryption is agent-local runtime state, never part of the cached payload.
+	Encryption *TDE             `json:"-"`
 	DataAccess *DataAccessRoles `json:"dataAccess,omitempty"`
 	Role       string           `json:"role"`
 	Topology   string           `json:"topology"`
@@ -240,6 +244,16 @@ type Spec struct {
 	// Patroni REST and etcd (server+client usages); CAPEM is the trust anchor.
 	CAPEM      string       `json:"caPEM"`
 	ServerCert *Certificate `json:"serverCert,omitempty"`
+}
+
+// TDE carries public broker coordinates and an agent-local key derivation hook.
+// It is never serialized or written to configuration files.
+type TDE struct {
+	BrokerURL   string
+	TokenFile   string
+	CAFile      string
+	ActiveEntry string
+	BackupKey   func(string, string) ([]byte, error)
 }
 
 // Action names under /v1/postgres/<action>.

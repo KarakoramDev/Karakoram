@@ -40,20 +40,30 @@ func recordInitialization(p paths) error {
 // receipt removes the bootstrap stanza on later pulls, including while initdb
 // may still be running. A failed or interrupted attempt is never retried empty.
 func renderInitDBGuard(s pgspec.Spec, p paths) string {
-	const header = "#!/bin/sh\nset -eu\numask 077\n"
+	header := "#!/bin/sh\nset -eu\numask 077\n"
 	refuse := "printf '%s\\n' " + shellQuote(missingDataMessage) + " >&2\nexit 1\n"
 	if s.Bootstrap == nil || s.Bootstrap.Method != "initdb" || !s.Bootstrap.AllowInitDB || s.Bootstrap.SeedMember != "" && s.Bootstrap.SeedMember != s.Member {
 		return header + refuse
 	}
 	initialized := shellQuote(filepath.Join(p.root, "initialized.json"))
 	attempt := shellQuote(filepath.Join(p.root, "initdb-attempt.json"))
+	finish := "exec " + shellQuote(filepath.Join(s.BinDir, "initdb")) + " \"$@\"\n"
+	if s.Encryption != nil {
+		pending := shellQuote(filepath.Join(p.root, encryptionBootstrapPending))
+		header += encryptionLockScript(p) +
+			"if [ -e " + shellQuote(filepath.Join(p.root, encryptionBootstrapReceipt)) + " ] || [ -e " + pending + " ]; then\n" + refuse + "fi\n"
+		finish = "printf 'true\\n' > " + pending + "\nsync " + pending + "\nsync " + shellQuote(p.root) + "\n" +
+			shellQuote(filepath.Join(s.BinDir, "initdb")) + " \"$@\" 9>&-\n" +
+			// The script reacquires the lock and rechecks provenance before SQL.
+			"flock -u 9\nexec 9>&-\nexec " + shellQuote(filepath.Join(p.root, "bootstrap-encryption.sh")) + "\n"
+	}
 	return header +
 		"if [ -e " + initialized + " ] || [ -L " + initialized + " ]; then\n" + refuse + "fi\n" +
 		// Noclobber creates the receipt exclusively, including across competing
 		// native invocations. Never remove it on command or fsync failure.
 		"if ! (set -C; printf 'true\\n' > " + attempt + "); then\n" + refuse + "fi\n" +
 		"sync " + attempt + "\nsync " + shellQuote(p.root) + "\n" +
-		"exec " + shellQuote(filepath.Join(s.BinDir, "initdb")) + " \"$@\"\n"
+		finish
 }
 
 func dataRecoveryRequired(s pgspec.Spec, p paths) bool {

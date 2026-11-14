@@ -245,6 +245,12 @@ func roleStatements(s pgspec.Spec) ([]string, error) {
 	for _, function := range []string{"pg_catalog.pg_ls_dir(text,boolean,boolean)", "pg_catalog.pg_stat_file(text,boolean)", "pg_catalog.pg_read_binary_file(text)", "pg_catalog.pg_read_binary_file(text,bigint,bigint,boolean)"} {
 		result = append(result, "GRANT EXECUTE ON FUNCTION "+function+" TO "+sqlIdent(s.Rewind.Username))
 	}
+	if s.Encryption != nil {
+		result = append(result,
+			"GRANT USAGE ON SCHEMA _karakoram TO "+sqlIdent(s.Replication.Username),
+			"GRANT EXECUTE ON FUNCTION _karakoram.tde_bootstrap_files() TO "+sqlIdent(s.Replication.Username),
+		)
+	}
 	dataSQL, err := dataRoleStatements(s.DataAccess)
 	if err != nil {
 		return nil, err
@@ -285,6 +291,9 @@ func initSingle(ctx context.Context, n *agent.Node, s pgspec.Spec, p paths) erro
 		return initSingleRestore(ctx, n, s, p, backupCommand)
 	}
 	if _, err := os.Stat(filepath.Join(p.pgdata, "PG_VERSION")); err == nil {
+		if err := initializeEncryption(ctx, s, p); err != nil {
+			return err
+		}
 		return recordInitialization(p)
 	} else if !os.IsNotExist(err) {
 		return err
@@ -295,10 +304,23 @@ func initSingle(ctx context.Context, n *agent.Node, s pgspec.Spec, p paths) erro
 	if err := n.WriteFile("postgres/initdb.password", []byte(s.Superuser.Password+"\n"), 0600); err != nil {
 		return err
 	}
-	if _, err := command(ctx, filepath.Join(s.BinDir, "initdb"), "-D", p.pgdata, "--username="+s.Superuser.Username, "--pwfile="+filepath.Join(p.root, "initdb.password"), "--data-checksums", "--auth-local=scram-sha-256", "--auth-host=scram-sha-256", "--encoding=UTF8", "--no-locale"); err != nil {
+	binary := filepath.Join(s.BinDir, "initdb")
+	args := []string{"-D", p.pgdata, "--username=" + s.Superuser.Username, "--pwfile=" + filepath.Join(p.root, "initdb.password"), "--data-checksums", "--auth-local=scram-sha-256", "--auth-host=scram-sha-256", "--encoding=UTF8", "--no-locale"}
+	if s.Encryption != nil {
+		pending := shellQuote(filepath.Join(p.root, encryptionBootstrapPending))
+		script := "set -eu\numask 077\n" + encryptionLockScript(p) +
+			"printf 'true\\n' > " + pending + "\nsync " + pending + "\nsync " + shellQuote(p.root) + "\n" +
+			shellQuote(binary) + " \"$@\" 9>&-\n"
+		args = append([]string{"-c", script, "initdb"}, args...)
+		binary = "/bin/sh"
+	}
+	if _, err := command(ctx, binary, args...); err != nil {
 		return fmt.Errorf("initdb failed (PostgreSQL requires a non-root runtime user): %w", err)
 	}
-	return os.Remove(filepath.Join(p.root, "initdb.password"))
+	if err := os.Remove(filepath.Join(p.root, "initdb.password")); err != nil {
+		return err
+	}
+	return initializeEncryption(ctx, s, p)
 }
 
 func initSingleRestore(ctx context.Context, n *agent.Node, s pgspec.Spec, p paths, run func(context.Context, pgspec.Spec, paths, ...string) ([]byte, error)) error {
@@ -334,10 +356,19 @@ func initSingleRestore(ctx context.Context, n *agent.Node, s pgspec.Spec, p path
 	if err != nil {
 		return err
 	}
+	if err := beginEncryptionPhysicalSeed(s, p); err != nil {
+		return err
+	}
 	// backupCommand is bounded by the caller's lifecycle, not the short-command
 	// timeout: large clones can legitimately take longer than two minutes.
 	if _, err := run(ctx, s, p, args...); err != nil {
 		return fmt.Errorf("pgBackRest bootstrap restore: %w", err)
+	}
+	if s.Encryption != nil {
+		// A physical restore already contains the source's encrypted catalogs.
+		if err := recordEncryptionBootstrap(s, p); err != nil {
+			return err
+		}
 	}
 	return durableJSON(marker, s.Bootstrap.Generation)
 }
@@ -393,6 +424,9 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	}
 	s, err := decodeSpec(c)
 	if err != nil {
+		return nil, err
+	}
+	if err = attachEncryption(&s, c, n.Encryption()); err != nil {
 		return nil, err
 	}
 	p := dataPaths(n.DataDir())
@@ -511,7 +545,12 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 				return nil, err
 			}
 		}
-		if err = n.Configure("postgres", postgresProcess(s, p)); err != nil {
+		process := postgresProcess(s, p)
+		process.Env, err = processCipherEnv(s)
+		if err != nil {
+			return nil, err
+		}
+		if err = n.Configure("postgres", process); err != nil {
 			return nil, err
 		}
 		if err = n.Action(ctx, "postgres", "start"); err != nil {
@@ -562,6 +601,15 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 				return nil, err
 			}
 		}
+		if s.Encryption != nil {
+			if _, statErr := os.Stat(filepath.Join(p.pgdata, "PG_VERSION")); statErr == nil {
+				if err = initializeEncryption(ctx, s, p); err != nil {
+					return nil, err
+				}
+			} else if !os.IsNotExist(statErr) {
+				return nil, statErr
+			}
+		}
 		if err = stopConfigured(ctx, n, "postgres"); err != nil {
 			return nil, err
 		}
@@ -575,7 +623,13 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 		} else if err = stopConfigured(ctx, n, "etcd"); err != nil {
 			return nil, err
 		}
-		if err = n.Configure("patroni", patroniProcess(p)); err != nil {
+		process := patroniProcess(p)
+		backupEnv, envErr := processCipherEnv(s)
+		if envErr != nil {
+			return nil, envErr
+		}
+		process.Env = append(process.Env, backupEnv...)
+		if err = n.Configure("patroni", process); err != nil {
 			return nil, err
 		}
 		if len(s.Etcd.Endpoints) == 0 {

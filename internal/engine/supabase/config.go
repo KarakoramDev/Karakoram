@@ -316,6 +316,8 @@ func (p *Provider) MemberConfig(ctx context.Context, rc *engine.Context, name st
 		}
 		var out agentapi.MemberConfig
 		err = json.Unmarshal(raw, &out)
+		// Stateless components never own database keys, even in older cached configs.
+		out.Encryption = nil
 		return out, err
 	}
 	return p.Core.MemberConfig(ctx, rc, name)

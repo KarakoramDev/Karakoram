@@ -278,6 +278,11 @@ func backupCommand(ctx context.Context, s pgspec.Spec, p paths, args ...string) 
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/pgbackrest", args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "PGPASSFILE=" + filepath.Join(p.root, "backup.pgpass")}
+	env, err := processCipherEnv(s)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = append(cmd.Env, env...)
 	// Native diagnostics may include object endpoints. Never return them through
 	// HTTP, events or receipts; expose only the command's exit status.
 	out, err := cmd.Output()
@@ -291,6 +296,9 @@ func actionRepository(s pgspec.Spec, p paths, override *pgspec.Repository) (pgsp
 	config := "pgbackrest.conf"
 	if override != nil {
 		repo = *override
+		if s.Encryption != nil && repo.EncryptionEntry == "" {
+			repo.EncryptionEntry = s.Encryption.ActiveEntry
+		}
 		if err := validateRepository(repo); err != nil {
 			return repo, nil, err
 		}
@@ -480,6 +488,11 @@ func (e *Runner) backup(ctx context.Context, s pgspec.Spec, p paths, r pgspec.Ba
 	}
 	cmd := exec.Command("/usr/bin/pgbackrest", args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "PGPASSFILE=" + filepath.Join(p.root, "backup.pgpass")}
+	env, err := cipherEnv(s, "")
+	if err != nil {
+		return receipt.Response, err
+	}
+	cmd.Env = append(cmd.Env, env...)
 	var diagnostic backupDiagnostic
 	cmd.Stdout = &diagnostic
 	cmd.Stderr = &diagnostic
@@ -536,6 +549,24 @@ func (e *Runner) backupRoutes(mux *http.ServeMux, n *agent.Node) {
 				s, err := decodeSpec(locked.Config())
 				if err != nil {
 					return err
+				}
+				if err = attachEncryption(&s, locked.Config(), locked.Encryption()); err != nil {
+					return err
+				}
+				if s.Encryption != nil {
+					var source struct {
+						Repository *pgspec.Repository `json:"repository"`
+						Restore    pgspec.Restore     `json:"restore"`
+					}
+					if err := json.Unmarshal(raw, &source); err != nil {
+						return errors.New("invalid encryption source")
+					}
+					if source.Repository != nil && source.Repository.EncryptionEntry != "" {
+						s.Encryption.ActiveEntry = source.Repository.EncryptionEntry
+					}
+					if source.Restore.Source.EncryptionEntry != "" {
+						s.Encryption.ActiveEntry = source.Restore.Source.EncryptionEntry
+					}
 				}
 				if s.Role != pgspec.RoleData {
 					return errors.New("backup actions require a data member")
@@ -720,7 +751,7 @@ func restoreSingle(ctx context.Context, n *agent.Node, s pgspec.Spec, p paths, r
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(p.root, "pgbackrest-restore.conf"), []byte(renderRepository(r.Restore.Source, p, "restore-s3-ca.pem", s.Superuser.Username)), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(p.root, "pgbackrest-restore.conf"), []byte(renderRestoreRepository(r.Restore.Source, p, "restore-s3-ca.pem", s.Superuser.Username)), 0600); err != nil {
 		return err
 	}
 	if r.Restore.Source.S3.CAPEM != "" {
@@ -728,7 +759,13 @@ func restoreSingle(ctx context.Context, n *agent.Node, s pgspec.Spec, p paths, r
 			return err
 		}
 	}
+	if err = beginEncryptionPhysicalSeed(s, p); err != nil {
+		return err
+	}
 	if _, err = backupCommand(ctx, s, p, args...); err != nil {
+		return err
+	}
+	if err = recordEncryptionBootstrap(s, p); err != nil {
 		return err
 	}
 	if err = durableJSON(filepath.Join(p.root, "bootstrap-generation.json"), r.Generation); err != nil {

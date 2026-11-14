@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
+	"github.com/KarakoramDev/Karakoram/internal/backupstorage"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/postgres/pgspec"
@@ -361,6 +362,19 @@ func (p *Core) runBackup(ctx context.Context, rc *engine.Context, op *domain.Ope
 	if err != nil {
 		return backupResult(cp, false), err
 	}
+	if b.EncryptionEntry == "" && rc.Cluster.Spec.Encryption != nil {
+		if rc.Encryption == nil {
+			return backupResult(cp, false), engine.ErrUnavailable
+		}
+		config, err := rc.Encryption.MemberEncryption(ctx, rc.Cluster)
+		if err != nil {
+			return backupResult(cp, false), err
+		}
+		if config == nil || config.Active == "" {
+			return backupResult(cp, false), engine.ErrUnavailable
+		}
+		b.EncryptionEntry = config.Active
+	}
 	if b.Type != "full" && b.Type != "diff" && b.Type != "incr" {
 		return backupResult(cp, false), engine.Invalid("backup type must be full, diff or incr")
 	}
@@ -383,6 +397,7 @@ func (p *Core) runBackup(ctx context.Context, rc *engine.Context, op *domain.Ope
 	if err != nil {
 		return backupResult(cp, false), err
 	}
+	repo.EncryptionEntry = b.EncryptionEntry
 	member, st, err := primary(ctx, rc, s)
 	if err != nil {
 		return backupResult(cp, false), err
@@ -662,6 +677,8 @@ func (p *Core) runDeleteBackup(ctx context.Context, rc *engine.Context, op *doma
 	if err != nil {
 		return backupResult(cp, false), err
 	}
+	repo.EncryptionEntry = b.EncryptionEntry
+	encrypted := b.EncryptionEntry != "" || rc.Cluster.Spec.Encryption != nil
 	s, err := load(rc.Cluster)
 	if err != nil {
 		return backupResult(cp, false), err
@@ -670,6 +687,9 @@ func (p *Core) runDeleteBackup(ctx context.Context, rc *engine.Context, op *doma
 		return p.runDeleteCitusBackup(ctx, rc, op, cp, s, b, storage)
 	}
 	if b.Postgres.Repository != repoPrefix(storage, rc.Cluster, s) {
+		if encrypted {
+			return backupResult(cp, false), fmt.Errorf("%w: %v", engine.ErrConflict, backupstorage.ErrEncryptedPostgresSetDeletion)
+		}
 		// No member writes to retired generations. Use the same native-inventory
 		// cleanup as kept backups, including removal of the final full set.
 		if err = deleteRetiredBackup(ctx, *storage, *b, rc.Store, rc.Secrets); err != nil {
@@ -680,7 +700,15 @@ func (p *Core) runDeleteBackup(ctx context.Context, rc *engine.Context, op *doma
 	}
 	member, _, err := primary(ctx, rc, s)
 	if err != nil {
+		if encrypted {
+			return backupResult(cp, false), encryptedBackupDeletionUnavailable()
+		}
 		return backupResult(cp, false), err
+	}
+	if encrypted {
+		if err = requireUnlockedBackupMember(ctx, rc, member); err != nil {
+			return backupResult(cp, false), err
+		}
 	}
 	if cp.Step == "" {
 		var inventory pgspec.BackupInfoResponse

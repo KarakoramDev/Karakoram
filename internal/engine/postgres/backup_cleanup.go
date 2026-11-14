@@ -80,6 +80,9 @@ func retainedBackupDeletionRefusal(storage domain.BackupStorage, b domain.Backup
 }
 
 func deleteRetiredBackup(ctx context.Context, storage domain.BackupStorage, b domain.Backup, store engine.ClusterStore, secretStore engine.SecretStore) error {
+	if b.EncryptionEntry != "" && b.Trigger != "pitr" {
+		return fmt.Errorf("%w: %v", engine.ErrConflict, backupstorage.ErrEncryptedPostgresSetDeletion)
+	}
 	if err := retainedBackupDeletionRefusal(storage, b); err != nil {
 		return err
 	}

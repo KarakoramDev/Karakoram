@@ -82,6 +82,9 @@ func (p *Core) runDeleteCitusBackup(ctx context.Context, rc *engine.Context, op 
 		}
 	}
 	if !active {
+		if b.EncryptionEntry != "" || rc.Cluster.Spec.Encryption != nil {
+			return backupResult(cp, false), fmt.Errorf("%w: %v", engine.ErrConflict, backupstorage.ErrEncryptedPostgresSetDeletion)
+		}
 		if cp.Step != "citus-delete-preflight" {
 			retired := *b
 			meta := group.Backup
@@ -95,12 +98,21 @@ func (p *Core) runDeleteCitusBackup(ctx context.Context, rc *engine.Context, op 
 	}
 	leader, _, err := s.group(group.Group).primary(ctx, rc)
 	if err != nil {
+		if b.EncryptionEntry != "" || rc.Cluster.Spec.Encryption != nil {
+			return backupResult(cp, false), encryptedBackupDeletionUnavailable()
+		}
 		return backupResult(cp, false), err
+	}
+	if b.EncryptionEntry != "" || rc.Cluster.Spec.Encryption != nil {
+		if err = requireUnlockedBackupMember(ctx, rc, leader.Name); err != nil {
+			return backupResult(cp, false), err
+		}
 	}
 	repo, err := repository(storage, group.Backup.Repository)
 	if err != nil {
 		return backupResult(cp, false), err
 	}
+	repo.EncryptionEntry = b.EncryptionEntry
 	var inventory pgspec.BackupInfoResponse
 	if err = pgAction(ctx, rc, leader.Name, "backup-info", pgspec.RepositoryRequest{Repository: &repo}, &inventory); err != nil {
 		return backupResult(cp, false), err

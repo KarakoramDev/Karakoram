@@ -162,6 +162,12 @@ func (p *Provider) Validate(ctx context.Context, old, next *domain.Cluster) erro
 	if next == nil {
 		return engine.Invalid("cluster is nil")
 	}
+	if err := postgres.ValidateEncryptionUpgrade(old, next); err != nil {
+		return err
+	}
+	if err := p.ValidateEncryption(next.Spec); err != nil {
+		return err
+	}
 	if !strings.HasPrefix(next.Spec.Version, "17.") {
 		return engine.Invalid("Supabase requires PostgreSQL 17")
 	}

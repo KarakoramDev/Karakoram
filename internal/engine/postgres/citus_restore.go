@@ -32,6 +32,7 @@ func (p *Core) configureCitusRestore(ctx context.Context, rc *engine.Context, sp
 			if err != nil {
 				return err
 			}
+			repo.EncryptionEntry = b.EncryptionEntry
 			restore.Source = repo
 			restore.Set = g.Backup.Label
 			restore.TargetName = b.Postgres.RestorePoint

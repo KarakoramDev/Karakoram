@@ -29,6 +29,11 @@ var postgresWAL = regexp.MustCompile(`^[0-9A-F]{24}(-[0-9a-f]{40})?(\.[a-z0-9]+)
 var postgresArchiveID = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?-[1-9][0-9]*$`)
 var postgresGroupDirectory = regexp.MustCompile(`^g[0-8](-i[1-9][0-9]*)?$`)
 
+// ErrEncryptedPostgresSetDeletion preserves encrypted inventory: only an
+// unlocked member can read and rewrite a pgBackRest repository's metadata.
+// Whole-prefix deletion does not inspect metadata and remains supported.
+var ErrEncryptedPostgresSetDeletion = errors.New("encrypted retained or retired backup sets cannot be deleted individually; delete the whole repository instead")
+
 // PostgresDirectory bounds deletion by immutable incarnation provenance, never
 // just a cluster name or a mutable registered-storage prefix.
 func PostgresDirectory(s domain.BackupStorage, namespace, cluster, repository string) (string, error) {
@@ -60,13 +65,17 @@ func PostgresDirectory(s domain.BackupStorage, namespace, cluster, repository st
 
 // DeletePostgresRepository is called only after every writer has stopped.
 func DeletePostgresRepository(ctx context.Context, s domain.BackupStorage, namespace, cluster, repository string) error {
+	return deletePostgresRepository(ctx, s, namespace, cluster, repository, nil)
+}
+
+func deletePostgresRepository(ctx context.Context, s domain.BackupStorage, namespace, cluster, repository string, transport http.RoundTripper) error {
 	directory, err := PostgresDirectory(s, namespace, cluster, repository)
 	if err != nil {
 		return err
 	}
 	pass, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	client, closeClient, err := NewClient(s, s.Credentials)
+	client, closeClient, err := newClient(s, s.Credentials, transport)
 	if err != nil {
 		return err
 	}
@@ -286,6 +295,9 @@ func postgresBackupDirectory(s domain.BackupStorage, b domain.Backup) (string, e
 }
 
 func deletePostgresBackup(ctx context.Context, s domain.BackupStorage, b domain.Backup, transport http.RoundTripper) error {
+	if b.EncryptionEntry != "" {
+		return ErrEncryptedPostgresSetDeletion
+	}
 	postgresExpireMu.Lock()
 	defer postgresExpireMu.Unlock()
 	directory, err := postgresBackupDirectory(s, b)

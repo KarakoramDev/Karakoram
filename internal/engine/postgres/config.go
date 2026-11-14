@@ -69,6 +69,11 @@ func (p *Core) runtimeSpec(rc *engine.Context, m *member) (infra.RuntimeSpec, er
 		// until the offline upgrade switches the data directory to the new major.
 		prepare = append(prepare, PrepareCommands(s.Upgrade.From)...)
 	}
+	if rc.Cluster.Spec.Encryption != nil {
+		for i := range prepare {
+			prepare[i] = strings.ReplaceAll(prepare[i], "percona-pgbackrest='1:2.59.1-1.noble'", "percona-pgbackrest='1:2.60.0-1+4.7.noble'")
+		}
+	}
 	if m.Role == "proxy" {
 		a, err := nativeartifacts.Get("proxysql")
 		if err != nil {
@@ -462,8 +467,19 @@ func (p *Core) memberConfig(ctx context.Context, rc *engine.Context, name string
 	if m.TLSReloadPending {
 		configVersion = m.TLSReloadVersion
 	}
+	var encryptionConfig *agentapi.EncryptionConfig
+	if m.Role == "data" && rc.Cluster.Spec.Encryption != nil && rc.Encryption != nil {
+		encryptionConfig, err = rc.Encryption.MemberEncryption(ctx, rc.Cluster)
+		if err != nil {
+			return agentapi.MemberConfig{}, err
+		}
+		if encryptionConfig == nil {
+			return agentapi.MemberConfig{}, engine.ErrUnavailable
+		}
+	}
 	return agentapi.MemberConfig{
-		Cluster: rc.Cluster.Name, Member: name, Engine: "postgres", EngineSpec: raw,
+		Encryption: encryptionConfig,
+		Cluster:    rc.Cluster.Name, Member: name, Engine: "postgres", EngineSpec: raw,
 		Role: m.Role, Port: 5432, EngineVersion: version,
 		ConfigVersion: configVersion, DesiredProcesses: desired,
 		Volume:                volume,

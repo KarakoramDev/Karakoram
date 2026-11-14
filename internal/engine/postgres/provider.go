@@ -257,6 +257,12 @@ func (p *Core) Validate(ctx context.Context, old, n *domain.Cluster) error {
 	if n == nil {
 		return engine.Invalid("cluster is nil")
 	}
+	if err := ValidateEncryptionUpgrade(old, n); err != nil {
+		return err
+	}
+	if err := p.ValidateEncryption(n.Spec); err != nil {
+		return err
+	}
 	if _, err := p.DataMcp(n); err != nil {
 		return err
 	}
