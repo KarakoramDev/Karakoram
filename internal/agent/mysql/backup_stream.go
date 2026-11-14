@@ -114,7 +114,7 @@ func captureBackupStream(source io.Reader, cloud io.Writer, metadata io.Writer, 
 }
 
 func backupStreamMetadataFile(name string) bool {
-	switch strings.TrimPrefix(name, "./") {
+	switch strings.TrimSuffix(strings.TrimPrefix(name, "./"), ".xbcrypt") {
 	case "xtrabackup_checkpoints", "xtrabackup_binlog_info", "xtrabackup_info", "backup-my.cnf":
 		return true
 	}

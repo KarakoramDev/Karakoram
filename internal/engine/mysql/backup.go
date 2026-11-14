@@ -391,6 +391,10 @@ func (p *Core) runBackup(ctx context.Context, rc *engine.Context, op *domain.Ope
 	if field := backupMetadataMismatch(b, r); field != "" {
 		return backupResult(cp, false), engine.Invalid("agent returned inconsistent XtraBackup metadata: %s", field)
 	}
+	if (rc.Cluster.Spec.Encryption != nil) != (r.EncryptionEntry != "") {
+		return backupResult(cp, false), engine.Invalid("agent returned inconsistent XtraBackup encryption metadata")
+	}
+	b.EncryptionEntry = r.EncryptionEntry
 	if err = sealBackupManifest(ctx, rc, b, r.ManifestDigest, r.ManifestSize); err != nil {
 		return backupResult(cp, false), err
 	}

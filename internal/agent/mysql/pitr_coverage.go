@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KarakoramDev/Karakoram/internal/agent"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
 	"github.com/minio/minio-go/v7"
 )
@@ -100,7 +101,7 @@ type replayCoverageCache struct {
 	lastOrderedKey          string
 }
 
-func loadPITRBaseline(ctx context.Context, s myspec.Spec, p paths, request myspec.PITRCoverageRequest) (myspec.BackupResult, error) {
+func loadPITRBaseline(ctx context.Context, s myspec.Spec, p paths, request myspec.PITRCoverageRequest, runtime agent.EncryptionRuntime) (myspec.BackupResult, error) {
 	var empty myspec.BackupResult
 	intent := myspec.Restore{Source: request.Source, BackupID: "coverage", Label: "coverage", ObjectPaths: request.ObjectPaths, ObjectManifests: request.ObjectManifests}
 	if err := intent.Validate(); err != nil {
@@ -117,7 +118,7 @@ func loadPITRBaseline(ctx context.Context, s myspec.Spec, p paths, request myspe
 	}
 	// The source UUID must come from the same stream as the binlog coordinates.
 	last := request.ObjectManifests[len(request.ObjectManifests)-1]
-	if err = extractVerifiedBackup(ctx, s, request.Source, last, metadata, []string{"xtrabackup_checkpoints", "xtrabackup_binlog_info", "xtrabackup_info", "backup-my.cnf"}); err != nil {
+	if err = extractVerifiedBackup(ctx, s, request.Source, last, metadata, []string{"xtrabackup_checkpoints", "xtrabackup_binlog_info", "xtrabackup_info", "backup-my.cnf"}, runtime); err != nil {
 		return empty, err
 	}
 	baseline, err := ParseBackupMetadata(metadata)
@@ -127,6 +128,7 @@ func loadPITRBaseline(ctx context.Context, s myspec.Spec, p paths, request myspe
 	baseline.SourceUUID, err = backupSourceUUID(metadata)
 	baseline.ManifestDigest = last.Digest
 	baseline.ManifestSize = last.Size
+	baseline.EncryptionEntry = last.EncryptionEntry
 	return baseline, err
 }
 

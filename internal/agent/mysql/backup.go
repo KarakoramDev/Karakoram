@@ -230,7 +230,7 @@ func (e *Runner) backup(ctx context.Context, s myspec.Spec, p paths, r myspec.Ba
 	activeBackups.Store(name, cancel)
 	go func() {
 		defer cancel()
-		result, runErr := runBackup(finish, s, p, r)
+		result, runErr := runBackup(finish, s, p, r, e.encryptionRuntime())
 		if runErr == nil {
 			after, statusErr := e.status(finish)
 			if statusErr != nil || after.PhysicalIdentity != r.PhysicalIdentity {
@@ -262,8 +262,11 @@ func stopBackups(p paths) {
 		return true
 	})
 }
-func runBackup(ctx context.Context, s myspec.Spec, p paths, r myspec.BackupRequest) (myspec.BackupResult, error) {
+func runBackup(ctx context.Context, s myspec.Spec, p paths, r myspec.BackupRequest, runtime agent.EncryptionRuntime) (myspec.BackupResult, error) {
 	var out myspec.BackupResult
+	if s.Encrypted && runtime == nil {
+		return out, errors.New("encryption_locked")
+	}
 	dir, err := os.MkdirTemp(p.root, "backup-stage-")
 	if err != nil {
 		return out, errors.New("staging_failed")
@@ -285,13 +288,28 @@ func runBackup(ctx context.Context, s myspec.Spec, p paths, r myspec.BackupReque
 	if r.Type == "incremental" {
 		args = append(args, "--incremental-lsn="+strconv.FormatUint(r.BaseLSN, 10))
 	}
+	entry := ""
+	if runtime != nil {
+		if !runtime.Ready() || runtime.ActiveEntry() == "" {
+			return out, errors.New("encryption_locked")
+		}
+		entry = runtime.ActiveEntry()
+		args = append(args, "--encrypt=AES256")
+		args = append(args, keyringBackupArgs(s)...)
+	}
+	source := backupCommand(ctx, s, "xtrabackup", args...)
+	closeKey, err := attachBackupKey(source, runtime, entry)
+	if err != nil {
+		return out, err
+	}
+	defer closeKey()
 	// MySQL load_defaults consumes this option before xbcloud parses its verb;
 	// placing it after "put" silently leaves the protected configuration unused.
 	metadataFrames, err := os.CreateTemp(dir, "source-metadata-")
 	if err != nil {
 		return out, errors.New("staging_failed")
 	}
-	manifest, streamErr := backupManifestPipeline(backupCommand(ctx, s, "xtrabackup", args...), backupCommand(ctx, s, "xbcloud", "--defaults-file="+cloud, "put", "--storage=s3", r.ObjectPrefix), metadataFrames, r.ObjectPrefix)
+	manifest, streamErr := backupManifestPipeline(source, backupCommand(ctx, s, "xbcloud", "--defaults-file="+cloud, "put", "--storage=s3", r.ObjectPrefix), metadataFrames, r.ObjectPrefix)
 	closeErr := metadataFrames.Close()
 	if streamErr != nil {
 		return out, streamErr
@@ -311,6 +329,15 @@ func runBackup(ctx context.Context, s myspec.Spec, p paths, r myspec.BackupReque
 	}
 	extract := backupCommand(ctx, s, "xbstream", "-x", "-C", metadataDir)
 	extract.Stdin = input
+	if entry != "" {
+		extract.Args = append(extract.Args, "--decrypt=AES256")
+	}
+	closeMetadataKey, err := attachBackupKey(extract, runtime, entry)
+	if err != nil {
+		input.Close()
+		return out, err
+	}
+	defer closeMetadataKey()
 	err = extract.Run()
 	input.Close()
 	if err != nil {
@@ -338,6 +365,7 @@ func runBackup(ctx context.Context, s myspec.Spec, p paths, r myspec.BackupReque
 	}
 	out.ObjectPrefix = r.ObjectPrefix
 	out.PhysicalIdentity = r.PhysicalIdentity
+	out.EncryptionEntry = entry
 	return out, nil
 }
 func (e *Runner) backupRoutes(mux *http.ServeMux, n *agent.Node) {

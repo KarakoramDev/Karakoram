@@ -166,7 +166,7 @@ func sealBackupManifest(ctx context.Context, rc *engine.Context, b *domain.Backu
 	if b.MySQL == nil || len(b.MySQL.ObjectPaths) != 1 || !myspec.ValidDigest(digest) || size <= 0 || b.RecoveryIdentity == "" {
 		return engine.Invalid("backup has no immutable physical object manifest")
 	}
-	ref := myspec.BackupManifestRef{ObjectPrefix: b.MySQL.ObjectPaths[0], Digest: digest, Size: size}
+	ref := myspec.BackupManifestRef{ObjectPrefix: b.MySQL.ObjectPaths[0], Digest: digest, Size: size, EncryptionEntry: b.EncryptionEntry}
 	scope := domain.ClusterRef{Namespace: b.Namespace, Name: b.RecoveryIdentity}
 	raw, err := rc.Secrets.GetClusterSecret(ctx, scope, "mysql/access/snapshot")
 	if err != nil {
@@ -214,7 +214,7 @@ func backupManifestRefs(ctx context.Context, rc *engine.Context, items []domain.
 			return nil, err
 		}
 		var ref myspec.BackupManifestRef
-		if err = json.Unmarshal(values[backupManifestKey], &ref); err != nil || ref.ObjectPrefix != prefix || !myspec.ValidDigest(ref.Digest) || ref.Size <= 0 {
+		if err = json.Unmarshal(values[backupManifestKey], &ref); err != nil || ref.ObjectPrefix != prefix || !myspec.ValidDigest(ref.Digest) || ref.Size <= 0 || ref.EncryptionEntry != backup.EncryptionEntry {
 			return nil, engine.Invalid("backup lacks sealed physical object provenance; take a verified full backup")
 		}
 		refs = append(refs, ref)

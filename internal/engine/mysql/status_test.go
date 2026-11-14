@@ -3,9 +3,13 @@
 package mysql
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
+	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
+	"github.com/KarakoramDev/Karakoram/internal/encryption"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 )
 
@@ -60,6 +64,70 @@ func TestCreateWithUnimportedProxyObservation(t *testing.T) {
 			// converge observes status after every provisioning checkpoint.
 			// The strict fake rejects Containers for any unimported service.
 			converge(t, p, rc, b)
+		})
+	}
+}
+
+func TestStatusEncryptionFencesNativeOnline(t *testing.T) {
+	for _, topology := range []string{"single", "group", "pxc"} {
+		t.Run(topology, func(t *testing.T) {
+			var p *Core
+			var rc *engine.Context
+			var b *fakeBackend
+			if topology == "pxc" {
+				p, rc, b = setupPXC(t)
+			} else {
+				p, rc, b = setup(t, topology)
+			}
+			converge(t, p, rc, b)
+			base := b.action
+			var report *agentapi.EncryptionStatus
+			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+				if r.URL.Path == "/v1/status" {
+					json.NewEncoder(w).Encode(agentapi.Status{
+						Agent: b.agentBuild, ConfigVersion: b.applied[name], Encryption: report,
+						MySQLRestoreCertification: true,
+						Processes:                 map[string]agentapi.ProcessStatus{"mysqld": {PID: 1}, "proxysql": {PID: 1}},
+					})
+					return true
+				}
+				return base != nil && base(w, r, name)
+			}
+			rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "manual"}
+			rc.Encryption = memberEncryptionSource{config: &agentapi.EncryptionConfig{Mode: "manual", ClusterUID: "cluster", Active: "cluster-1"}}
+			for _, state := range []string{"missing", "", "unknown", encryption.StateLocked, encryption.StateUnlocking, encryption.StateKMSUnreachable, encryption.StateKeyMismatch, encryption.StateUnlocked} {
+				t.Run(state, func(t *testing.T) {
+					report = &agentapi.EncryptionStatus{State: state}
+					if state == "missing" {
+						report = nil
+					}
+					status, err := p.Status(t.Context(), rc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ready := state == encryption.StateUnlocked
+					if (status.Phase == domain.PhaseReady) != ready {
+						t.Fatalf("phase=%s with encryption=%q", status.Phase, state)
+					}
+					foundWriter := false
+					for _, condition := range status.Conditions {
+						if condition.Type == "WriterReady" {
+							foundWriter = true
+							if (condition.Status == "True") != ready || !ready && condition.Message != "" {
+								t.Fatalf("writer eligible with encryption=%q: %+v", state, condition)
+							}
+						}
+					}
+					if !foundWriter {
+						t.Fatal("missing writer condition")
+					}
+					for _, member := range status.Members {
+						if member.Health != ready || !member.Agent.Healthy {
+							t.Fatalf("native ONLINE bypassed encryption fence: %+v", member)
+						}
+					}
+				})
+			}
 		})
 	}
 }

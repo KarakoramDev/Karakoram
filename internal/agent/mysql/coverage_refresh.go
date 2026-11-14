@@ -415,7 +415,7 @@ func (s *coverageRefresh) begin(entry *coverageEntry) error {
 	ctx, cancel := context.WithTimeout(s.ctx, coverageJobTimeout)
 	defer cancel()
 	spec, p := s.runner.state()
-	baseline, err := loadPITRBaseline(ctx, spec, p, entry.request)
+	baseline, err := loadPITRBaseline(ctx, spec, p, entry.request, s.runner.encryptionRuntime())
 	if err != nil {
 		return err
 	}

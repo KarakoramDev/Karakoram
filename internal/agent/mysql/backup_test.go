@@ -168,7 +168,7 @@ func TestBackupCommandBoundsStreamingMemory(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			request := myspec.BackupRequest{Type: kind, BaseLSN: 42, ObjectPrefix: "repo/base/full", Repository: testBackupRepository()}
-			if _, err := runBackup(ctx, myspec.Spec{XtraBackupDir: dir}, paths{root: dir, data: "/data"}, request); err == nil {
+			if _, err := runBackup(ctx, myspec.Spec{XtraBackupDir: dir}, paths{root: dir, data: "/data"}, request, nil); err == nil {
 				t.Fatal("empty test source unexpectedly completed")
 			}
 			raw, err := os.ReadFile(captured)

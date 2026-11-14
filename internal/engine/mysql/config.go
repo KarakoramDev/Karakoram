@@ -167,6 +167,7 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 	}
 	o.Parameters = memberParameters(m, o.Parameters)
 	sp := myspec.Spec{Member: name, Role: m.Role, Topology: s.Topology, Ordinal: m.Index, Version: version, ServerDir: serverDir, XtraBackupDir: backupDir, BufferPoolBytes: buffer, MaxConnections: 200, Parameters: o.Parameters, CAPEM: get("tls/ca.crt"), ServerCert: cert("servers"), Superuser: credential("root"), Agent: credential("kk_agent"), Replication: credential("kk_repl"), Monitor: credential("kk_monitor"), BackupUser: credential("kk_backup"), AllowInitialize: m.Role == "data" && !m.Initialized && !m.CloneReplacesData && !s.Formation.reforming()}
+	sp.Encrypted = rc.Cluster.Spec.Encryption != nil
 	sp.ListenHost = mysqlListenHost(rc)
 	sp.SlowShutdown = m.SlowShutdown
 	sp.Admin = credential("admin")
@@ -292,6 +293,19 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 	if err != nil {
 		return agentapi.MemberConfig{}, err
 	}
+	var memberEncryption *agentapi.EncryptionConfig
+	if rc.Cluster.Spec.Encryption != nil {
+		if rc.Encryption == nil {
+			return agentapi.MemberConfig{}, engine.Invalid("encryption configuration source unavailable")
+		}
+		memberEncryption, err = rc.Encryption.MemberEncryption(ctx, rc.Cluster)
+		if err != nil {
+			return agentapi.MemberConfig{}, err
+		}
+		if memberEncryption == nil {
+			return agentapi.MemberConfig{}, engine.Invalid("encryption configuration unavailable")
+		}
+	}
 	raw, err := json.Marshal(sp)
 	if err != nil {
 		return agentapi.MemberConfig{}, err
@@ -300,7 +314,7 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 	if m.Role == "data" && m.VolumeID != "" {
 		volume = &agentapi.VolumeIdentity{ClusterUID: s.UID, Member: m.Name, Volume: m.Volume, VolumeID: m.VolumeID, Initialized: m.Initialized}
 	}
-	return agentapi.MemberConfig{ResolutionTombstonesPresent: true, ResolutionTombstones: resolutionTombstoneHosts(s, m), Cluster: rc.Cluster.Name, Member: name, Engine: "mysql", EngineSpec: raw, Role: m.Role, Port: 3306, EngineVersion: version, ConfigVersion: configVersion, DesiredProcesses: desired, Volume: volume, AgentTLS: agentapi.Certificate{CertPEM: agentCert.CertPEM, KeyPEM: agentCert.KeyPEM}}, nil
+	return agentapi.MemberConfig{ResolutionTombstonesPresent: true, ResolutionTombstones: resolutionTombstoneHosts(s, m), Cluster: rc.Cluster.Name, Member: name, Engine: "mysql", EngineSpec: raw, Role: m.Role, Port: 3306, EngineVersion: version, ConfigVersion: configVersion, DesiredProcesses: desired, Volume: volume, Encryption: memberEncryption, AgentTLS: agentapi.Certificate{CertPEM: agentCert.CertPEM, KeyPEM: agentCert.KeyPEM}}, nil
 }
 
 func (*Core) RequiresFreshMemberConfig(_ context.Context, rc *engine.Context, name string) (bool, error) {

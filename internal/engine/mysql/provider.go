@@ -168,6 +168,9 @@ func (p *Core) Validate(ctx context.Context, old, n *domain.Cluster) error {
 		return engine.Invalid("cluster is nil")
 	}
 	s := n.Spec
+	if err := p.ValidateEncryption(s); err != nil {
+		return err
+	}
 	if !clusterName.MatchString(n.Name) {
 		return engine.Invalid("cluster name must be 1..12 lowercase alphanumeric characters starting with a letter")
 	}

@@ -29,6 +29,7 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 	e.backupRoutes(mux, n)
 	e.restoreRoutes(mux, n)
 	e.galeraRoutes(mux, n)
+	e.encryptionRoutes(mux, n)
 	for _, action := range []string{myspec.ActionStatus, myspec.ActionOfflineGTID} {
 		mux.HandleFunc("POST /v1/mysql/"+action, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -181,6 +182,9 @@ func (e *Runner) offlineGTID(ctx context.Context, n *agent.Node) (myspec.Offline
 	q := p
 	q.socket = filepath.Join(p.run, "offline.sock")
 	if err = n.WriteFile("mysql/offline-startup.sql", nil, 0600); err != nil {
+		return out, err
+	}
+	if err := prepareKeyring(n, s); err != nil {
 		return out, err
 	}
 	args := []string{"--defaults-file=" + p.config, "--skip-networking", "--skip-replica-start", "--init-file=" + filepath.Join(p.root, "offline-startup.sql"), "--socket=" + q.socket, "--pid-file=" + filepath.Join(p.run, "offline.pid"), "--log-error=" + filepath.Join(p.root, "offline-error.log")}

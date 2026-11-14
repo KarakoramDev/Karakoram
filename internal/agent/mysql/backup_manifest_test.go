@@ -121,7 +121,7 @@ func TestPhysicalObjectManifestRejectsRepositorySubstitution(t *testing.T) {
 			if err := privateDir(stage); err != nil {
 				t.Fatal(err)
 			}
-			err = extractVerifiedBackup(t.Context(), myspec.Spec{XtraBackupDir: filepath.Dir(bin)}, repo, myspec.BackupManifestRef{ObjectPrefix: prefix, Digest: digest, Size: int64(len(raw))}, stage, nil)
+			err = extractVerifiedBackup(t.Context(), myspec.Spec{XtraBackupDir: filepath.Dir(bin)}, repo, myspec.BackupManifestRef{ObjectPrefix: prefix, Digest: digest, Size: int64(len(raw))}, stage, nil, nil)
 			if mutation == "unchanged" {
 				if err != nil {
 					t.Fatal(err)

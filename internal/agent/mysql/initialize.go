@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
@@ -19,7 +20,13 @@ func initialize(ctx context.Context, s myspec.Spec, p paths) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	// Runtime GR plugin options cannot be used during --initialize.
-	cmd := exec.CommandContext(ctx, filepath.Join(s.ServerDir, "bin", "mysqld"), "--no-defaults", "--basedir="+s.ServerDir, "--datadir="+p.data, "--innodb-buffer-pool-size=134217728", "--initialize-insecure")
+	args := []string{"--no-defaults", "--basedir=" + s.ServerDir, "--datadir=" + p.data, "--innodb-buffer-pool-size=134217728", "--initialize-insecure"}
+	if s.Encrypted {
+		for _, option := range encryptedServerOptions {
+			args = append(args, "--"+strings.ReplaceAll(option, "_", "-")+"=ON")
+		}
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(s.ServerDir, "bin", "mysqld"), args...)
 	cmd.Env = nativeEnv()
 	if err := cmd.Run(); err != nil {
 		return errors.New("MySQL data initialization failed; explicit recovery required")
@@ -50,7 +57,7 @@ func recordCredentials(s myspec.Spec, p paths) error {
 	return d.Sync()
 }
 func durableText(path, text string) error {
-	// This receipt stores only a one-way digest, never credential material.
+	// Publish owner-only text atomically without modifying existing hardlinks.
 	f, err := os.CreateTemp(filepath.Dir(path), ".credential-")
 	if err != nil {
 		return err

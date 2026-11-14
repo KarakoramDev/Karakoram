@@ -40,6 +40,11 @@ func renderConfig(s myspec.Spec, p paths) string {
 	for k, v := range s.Parameters {
 		opts[k] = v
 	}
+	if s.Encrypted {
+		for _, name := range encryptedServerOptions {
+			opts[name] = "ON"
+		}
+	}
 	// SQL must not read runtime credentials or replication private keys through
 	// LOAD_FILE, even for a database administrator with unrelated global grants.
 	opts["secure_file_priv"] = "NULL"
@@ -59,6 +64,9 @@ func renderConfig(s myspec.Spec, p paths) string {
 	if s.Galera != nil {
 		for k, v := range RenderGaleraOptions(s, p.root) {
 			opts[k] = v
+		}
+		if s.Encrypted {
+			opts["wsrep_provider_options"] += ";gcache.encryption=yes;allocator.disk_pages_encryption=yes"
 		}
 	}
 	keys := make([]string, 0, len(opts))
@@ -88,6 +96,11 @@ func renderAccounts(s myspec.Spec) string {
 	// This file runs before the server admits network clients. Re-keying a
 	// copied secondary must briefly lift its inherited local write fence.
 	b.WriteString("SET SESSION sql_log_bin=0;\nSET SESSION sql_mode='';\nSET GLOBAL super_read_only=OFF;\n")
+	if s.Encrypted {
+		// startup.sql runs before clients and before the accounts below exist.
+		// Repeating this on credential recovery is harmless.
+		b.WriteString("ALTER TABLESPACE mysql ENCRYPTION='Y';\n")
+	}
 	for _, c := range []myspec.Credentials{s.Superuser, s.Agent, s.BackupUser, s.Monitor, s.Replication, s.Admin} {
 		host := "%"
 		secure := " REQUIRE SSL"

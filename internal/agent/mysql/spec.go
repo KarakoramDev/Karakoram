@@ -25,6 +25,9 @@ func decodeSpec(c agentapi.MemberConfig) (myspec.Spec, error) {
 	if d.Decode(new(any)) != io.EOF {
 		return s, errors.New("trailing MySQL specification")
 	}
+	if s.Encrypted != (c.Encryption != nil) {
+		return s, errors.New("MySQL encryption configuration mismatch")
+	}
 	if err := s.Validate(); err != nil {
 		return s, err
 	}

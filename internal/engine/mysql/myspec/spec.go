@@ -53,6 +53,7 @@ const (
 	ActionRestorePreflight             = "restore-preflight"
 	ActionRestoreStatus                = "restore-status"
 	ActionProxyStatus                  = "proxy-status"
+	ActionRotateEncryption             = "rotate-encryption"
 )
 
 type Certificate struct {
@@ -140,9 +141,10 @@ type Proxy struct {
 	MaxConnections int         `json:"maxConnections"`
 }
 type Spec struct {
-	Member   string `json:"member"`
-	Role     string `json:"role"`
-	Topology string `json:"topology"`
+	Member    string `json:"member"`
+	Role      string `json:"role"`
+	Topology  string `json:"topology"`
+	Encrypted bool   `json:"encrypted,omitempty"`
 	// ListenHost selects IPv4-only or dual-family SQL listeners.
 	ListenHost       string            `json:"listenHost,omitempty"`
 	Ordinal          int               `json:"ordinal"`
@@ -263,6 +265,7 @@ type BackupResult struct {
 	PhysicalIdentity string    `json:"physicalIdentity,omitempty"`
 	ManifestDigest   string    `json:"manifestDigest"`
 	ManifestSize     int64     `json:"manifestSize"`
+	EncryptionEntry  string    `json:"encryptionEntry,omitempty"`
 }
 type BackupResponse struct {
 	Receipt string        `json:"receipt"`

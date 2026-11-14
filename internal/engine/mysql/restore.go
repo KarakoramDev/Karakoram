@@ -114,6 +114,9 @@ func (p *Core) resolveRestore(ctx context.Context, rc *engine.Context, source re
 	if !b.ProviderMatches(p.Name()) || b.Phase != domain.PhaseSucceeded || b.MySQL == nil || major(b.SourceVersion) != major(rc.Cluster.Spec.Version) {
 		return nil, myspec.Restore{}, engine.Invalid("restore requires a succeeded MySQL backup of the same server major")
 	}
+	if err := validateRestoreEncryption(rc.Cluster.Spec.Encryption != nil, b.EncryptionEntry); err != nil {
+		return nil, myspec.Restore{}, err
+	}
 	if b.RecoveryIdentity == "" {
 		return nil, myspec.Restore{}, engine.Invalid("MySQL backup has no sealed managed-account snapshot")
 	}
@@ -154,6 +157,11 @@ func (p *Core) resolveRestore(ctx context.Context, rc *engine.Context, source re
 	if err != nil {
 		return nil, myspec.Restore{}, err
 	}
+	for _, ref := range request.ObjectManifests {
+		if err := validateRestoreEncryption(rc.Cluster.Spec.Encryption != nil, ref.EncryptionEntry); err != nil {
+			return nil, myspec.Restore{}, err
+		}
+	}
 	request.RecoveryUsers, err = backupRecoveryUsers(ctx, rc, b)
 	if err != nil {
 		return nil, myspec.Restore{}, err
@@ -162,6 +170,16 @@ func (p *Core) resolveRestore(ctx context.Context, rc *engine.Context, source re
 		return nil, myspec.Restore{}, engine.Invalid("invalid MySQL restore provenance: %v", err)
 	}
 	return b, request, nil
+}
+
+func validateRestoreEncryption(encrypted bool, entry string) error {
+	if encrypted && entry == "" {
+		return engine.Invalid("physical restore of an unencrypted MySQL backup into an encrypted cluster is refused; use mysqldump into a new encrypted cluster")
+	}
+	if !encrypted && entry != "" {
+		return engine.Invalid("physical restore of an encrypted MySQL backup requires an encrypted target using the same KMS provider; use mysqldump for logical migration into a new cluster")
+	}
+	return nil
 }
 func restoreChain(items []domain.Backup, b domain.Backup) ([]string, error) {
 	if b.MySQL == nil {
@@ -887,6 +905,11 @@ func (p *Core) hydrateRestore(ctx context.Context, rc *engine.Context, cp backup
 	}
 	if !slices.Equal(refs, request.ObjectManifests) {
 		return request, engine.Invalid("frozen physical backup manifest differs from sealed provenance")
+	}
+	for _, ref := range refs {
+		if err := validateRestoreEncryption(rc.Cluster.Spec.Encryption != nil, ref.EncryptionEntry); err != nil {
+			return request, err
+		}
 	}
 	request.Source, err = repository(storage, cp.Request.Source.Path)
 	if err != nil {

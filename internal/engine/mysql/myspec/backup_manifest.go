@@ -28,9 +28,10 @@ type BackupObjectManifest struct {
 // BackupManifestRef is sealed with managed-account recovery provenance. The
 // repository manifest is not trusted merely because it is stored beside data.
 type BackupManifestRef struct {
-	ObjectPrefix string `json:"objectPrefix"`
-	Digest       string `json:"digest"`
-	Size         int64  `json:"size"`
+	ObjectPrefix    string `json:"objectPrefix"`
+	Digest          string `json:"digest"`
+	Size            int64  `json:"size"`
+	EncryptionEntry string `json:"encryptionEntry,omitempty"`
 }
 
 func ValidDigest(s string) bool {

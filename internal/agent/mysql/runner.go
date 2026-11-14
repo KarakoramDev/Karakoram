@@ -254,6 +254,11 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	wanted := !c.Maintenance && !n.Stopped("mysqld") && (c.DesiredProcesses == nil || slices.Contains(c.DesiredProcesses, "mysqld"))
 	fresh := false
 	if wanted {
+		if err = prepareKeyring(n, s); err != nil {
+			return nil, err
+		}
+	}
+	if wanted {
 		if err = restoreStartGuard(p); err != nil {
 			return nil, err
 		}
@@ -471,6 +476,9 @@ func (e *Runner) BeforeStart(ctx context.Context, n *agent.Node, name string) er
 		return nil
 	}
 	s, p := e.state()
+	if err := prepareKeyring(n, s); err != nil {
+		return err
+	}
 	if err := restoreStartGuard(p); err != nil {
 		return err
 	}

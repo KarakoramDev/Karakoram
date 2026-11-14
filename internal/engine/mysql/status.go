@@ -8,6 +8,7 @@ import (
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
+	"github.com/KarakoramDev/Karakoram/internal/encryption"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
 	"github.com/KarakoramDev/Karakoram/internal/infra"
@@ -166,10 +167,6 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 				member.State = "ONLINE"
 			}
 			member.Health = member.State == "ONLINE" && o.agent.ConfigVersion >= m.ConfigVersion && m.Stage == "joined"
-			if m.Role == "data" && (s.Topology == "single" && member.State == "ONLINE" || onlinePrimary(o.status)) {
-				writer = true
-				primary = m.Name
-			}
 		}
 		service := o.infrastructure.service
 		if o.infrastructureErr != nil {
@@ -177,6 +174,18 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 		}
 		if service == nil || service.Status != infra.StatusRunning && service.Status != infra.StatusActive {
 			member.Health = false
+		}
+		// Native ONLINE is not sufficient while an encrypted member lacks keys.
+		// Fence after all native health assignments, including missing/unknown
+		// encryption reports from older or restarting agents.
+		engine.ApplyAgentEncryption(&member, o.agent.Encryption)
+		encryptionReady := rc.Cluster.Spec.Encryption == nil || member.Agent.Encryption == encryption.StateUnlocked
+		if !encryptionReady {
+			member.Health = false
+		}
+		if encryptionReady && o.err == nil && m.Role == "data" && (s.Topology == "single" && member.State == "ONLINE" || onlinePrimary(o.status)) {
+			writer = true
+			primary = m.Name
 		}
 		// Planned members, including the proxy waiting for its first writer,
 		// have no infrastructure identity yet. Observe them as unavailable

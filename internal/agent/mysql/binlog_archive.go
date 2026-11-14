@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KarakoramDev/Karakoram/internal/agent"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/minio/minio-go/v7"
@@ -386,8 +387,8 @@ func hashFile(name string) (string, int64, error) {
 	n, err := io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil)), n, err
 }
-func decodeBinlog(ctx context.Context, s myspec.Spec, name string) (binlogSidecar, error) {
-	return decodeBinlogFrom(ctx, s, name, 4, nil)
+func decodeBinlog(ctx context.Context, s myspec.Spec, name string, runtime ...agent.EncryptionRuntime) (binlogSidecar, error) {
+	return decodeBinlogFrom(ctx, s, name, 4, nil, runtime...)
 }
 
 type boundedDiagnostics struct{ data []byte }
@@ -400,11 +401,20 @@ func (b *boundedDiagnostics) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func decodeBinlogFrom(ctx context.Context, s myspec.Spec, name string, position uint64, emit func(binlogTransaction) error) (binlogSidecar, error) {
+func decodeBinlogFrom(ctx context.Context, s myspec.Spec, name string, position uint64, emit func(binlogTransaction) error, runtimes ...agent.EncryptionRuntime) (binlogSidecar, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(s.ServerDir, "bin", "mysqlbinlog"),
-		"--base64-output=DECODE-ROWS", "--verbose", "--start-position="+strconv.FormatUint(position, 10), name)
+		"--base64-output=DECODE-ROWS", "--verbose", "--start-position="+strconv.FormatUint(position, 10))
+	var runtime agent.EncryptionRuntime
+	if len(runtimes) > 0 {
+		runtime = runtimes[0]
+	}
+	closeInput, err := binlogInput(ctx, cmd, name, runtime)
+	if err != nil {
+		return binlogSidecar{}, fmt.Errorf("binlog_decode_failed: %w", err)
+	}
+	defer closeInput()
 	cmd.Env = append(nativeEnv(), "TZ=UTC")
 	var diagnostics boundedDiagnostics
 	cmd.Stderr = &diagnostics
@@ -491,12 +501,19 @@ func (e *Runner) archiveBinlogs(ctx context.Context) error {
 	if err != nil {
 		return errors.New("member_unavailable")
 	}
-	return archiveNativeBinlogs(ctx, s, p, db, e.status)
+	e.mu.RLock()
+	n := e.node
+	e.mu.RUnlock()
+	var runtime agent.EncryptionRuntime
+	if n != nil {
+		runtime = n.Encryption()
+	}
+	return archiveNativeBinlogs(ctx, s, p, db, e.status, runtime)
 }
 
 // archiveNativeBinlogs performs one serialized pass after local writer admission.
 // Recheck writer eligibility immediately before rotating the native log.
-func archiveNativeBinlogs(ctx context.Context, s myspec.Spec, p paths, db *sql.DB, status func(context.Context) (myspec.StatusResponse, error)) error {
+func archiveNativeBinlogs(ctx context.Context, s myspec.Spec, p paths, db *sql.DB, status func(context.Context) (myspec.StatusResponse, error), runtime ...agent.EncryptionRuntime) error {
 	var uuid, base string
 	if err := db.QueryRowContext(ctx, "SELECT @@server_uuid,@@log_bin_basename").Scan(&uuid, &base); err != nil {
 		return errors.New("binlog_query_failed")
@@ -597,7 +614,7 @@ func archiveNativeBinlogs(ctx context.Context, s myspec.Spec, p paths, db *sql.D
 	decoded, err := decodeBinlogFrom(ctx, s, localCurrent, resume.Position, func(binlogTransaction) error {
 		hasTransactions = true
 		return nil
-	})
+	}, runtime...)
 	if err != nil {
 		return err
 	}
@@ -641,7 +658,7 @@ func archiveNativeBinlogs(ctx context.Context, s myspec.Spec, p paths, db *sql.D
 		if recorded {
 			continue
 		}
-		sidecar, err := decodeBinlog(ctx, s, local)
+		sidecar, err := decodeBinlog(ctx, s, local, runtime...)
 		if err != nil {
 			return err
 		}

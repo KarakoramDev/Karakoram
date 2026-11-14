@@ -179,6 +179,9 @@ func (e *Runner) submitRestore(ctx context.Context, n *agent.Node, req myspec.Re
 	}
 	err = n.WithLock(ctx, func(n *agent.Node) error {
 		s, _ := e.state()
+		if err := prepareKeyring(n, s); err != nil {
+			return err
+		}
 		if !preflight {
 			if err := restoreFence(n, s); err != nil {
 				return err
@@ -258,6 +261,11 @@ func validateRestore(s myspec.Spec, r myspec.Restore) error {
 	}
 	if err := myspec.ValidateBackupManifestRefs(r.ObjectPaths, r.ObjectManifests); err != nil {
 		return err
+	}
+	for _, ref := range r.ObjectManifests {
+		if s.Encrypted != (ref.EncryptionEntry != "") {
+			return errors.New("restore_encryption_mismatch_use_mysqldump_into_new_encrypted_cluster")
+		}
 	}
 	if len(r.ObjectPaths) == 0 || r.TargetGTID != "" && r.TargetTime != "" {
 		return errors.New("invalid_restore")
@@ -356,7 +364,7 @@ func (e *Runner) restore(ctx context.Context, n *agent.Node, req myspec.RestoreR
 				if err = privateDir(dir); err != nil {
 					break
 				}
-				if err = extractVerifiedBackup(ctx, s, r.Source, ref, dir, nil); err != nil {
+				if err = extractVerifiedBackup(ctx, s, r.Source, ref, dir, nil, n.Encryption()); err != nil {
 					break
 				}
 			}
@@ -383,6 +391,7 @@ func (e *Runner) restore(ctx context.Context, n *agent.Node, req myspec.RestoreR
 				increments = append(increments, filepath.Join(stageDir, fmt.Sprint(i)))
 			}
 			for _, args := range prepareArguments(full, increments) {
+				args = append(args, keyringBackupArgs(s)...)
 				if err = backupCommand(ctx, s, "xtrabackup", args...).Run(); err != nil {
 					return fail("prepare_failed")
 				}
@@ -436,7 +445,8 @@ func (e *Runner) restore(ctx context.Context, n *agent.Node, req myspec.RestoreR
 			if err = privateDir(p.data); err != nil {
 				return fail("move_back_failed")
 			}
-			if err = backupCommand(ctx, s, "xtrabackup", "--move-back", "--target-dir="+full, "--datadir="+p.data).Run(); err != nil {
+			args := append([]string{"--move-back", "--target-dir=" + full, "--datadir=" + p.data}, keyringBackupArgs(s)...)
+			if err = backupCommand(ctx, s, "xtrabackup", args...).Run(); err != nil {
 				return fail("move_back_failed")
 			}
 			for _, file := range []string{"auto.cnf", "mysqld-auto.cnf"} {
@@ -457,7 +467,7 @@ func (e *Runner) restore(ctx context.Context, n *agent.Node, req myspec.RestoreR
 				return fail("replay_plan_changed")
 			}
 			accounts := &restoreAccounts{Users: r.RecoveryUsers}
-			receipt.Status.ServerUUID, receipt.Status.GTIDExecuted, err = restoreReplay(ctx, s, p, receipt.Replay.Logs, receipt.Backup.GTIDSet, receipt.Replay.Target, accounts)
+			receipt.Status.ServerUUID, receipt.Status.GTIDExecuted, err = restoreReplay(ctx, n.Encryption(), s, p, receipt.Replay.Logs, receipt.Backup.GTIDSet, receipt.Replay.Target, accounts)
 			receipt.Status.RecoveredUsers = accounts.Existing
 			if err != nil {
 				return fail("replay_failed")
@@ -507,7 +517,7 @@ func (e *Runner) restore(ctx context.Context, n *agent.Node, req myspec.RestoreR
 	}
 	return receipt.Status, nil
 }
-func restoreReplay(ctx context.Context, s myspec.Spec, p paths, logs replayLogs, backup, target string, recovery ...*restoreAccounts) (uuid, gtid string, err error) {
+func restoreReplay(ctx context.Context, runtime agent.EncryptionRuntime, s myspec.Spec, p paths, logs replayLogs, backup, target string, recovery ...*restoreAccounts) (uuid, gtid string, err error) {
 	q := p
 	q.socket = filepath.Join(p.run, "restore.sock")
 	if err = durableText(filepath.Join(p.root, "startup.sql"), renderStartup(s, p, true)); err != nil {
@@ -559,12 +569,7 @@ func restoreReplay(ctx context.Context, s myspec.Spec, p paths, logs replayLogs,
 			return
 		}
 		defer os.Remove(client)
-		argv := replayBinlogArguments(logs, backup, target)
-		a := exec.CommandContext(ctx, filepath.Join(s.ServerDir, "bin", "mysqlbinlog"), argv...)
-		a.Env = nativeEnv()
-		b := exec.CommandContext(ctx, filepath.Join(s.ServerDir, "bin", "mysql"), "--defaults-file="+client, "--binary-mode")
-		b.Env = nativeEnv()
-		if err = pipeline(a, b); err != nil {
+		if err = replayBinlogFiles(ctx, runtime, s, client, logs, backup, target); err != nil {
 			return
 		}
 	}

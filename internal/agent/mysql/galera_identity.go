@@ -200,7 +200,23 @@ func refreshGaleraIdentity(ctx context.Context, db *sql.DB, s myspec.Spec, p pat
 	} else if string(raw) != status.StateUUID+"\n" {
 		return errors.New("supervisor recovery state identity mismatch")
 	}
-	// This launch is Synced in its pinned history: it finished joining.
+	if s.Encrypted {
+		// SST stages a copy of the per-unlock broker configuration on the
+		// volume. It is no longer needed after the join is Synced.
+		staging := filepath.Join(p.data, "sst-xb-tmpdir")
+		if err = os.Remove(filepath.Join(staging, "component_keyring_vault.cnf")); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		missing := errors.Is(err, os.ErrNotExist)
+		// Sync even on a retry after removal: the prior attempt may have
+		// removed the file but failed to persist the directory update.
+		if err = syncDirectoryHierarchy(staging, p.data); err != nil && (!missing || !errors.Is(err, os.ErrNotExist)) {
+			return err
+		}
+	}
+	// Only declare the join finished after staged credentials are gone.
 	if err = os.Remove(filepath.Join(p.root, galeraUnsyncedMarker)); err != nil && !os.IsNotExist(err) {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KarakoramDev/Karakoram/internal/agent"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
 	"github.com/minio/minio-go/v7"
 )
@@ -112,7 +113,7 @@ func verifyPhysicalObjectSet(ctx context.Context, client *minio.Client, source m
 // xbcloud objects contain raw XBStream chunks. Its native downloader writes the
 // downloaded chunk contents directly to stdout, in per-file chunk order. Feed
 // only verified local chunks to xbstream, never a second mutable S3 discovery.
-func extractVerifiedBackup(ctx context.Context, s myspec.Spec, source myspec.Repository, ref myspec.BackupManifestRef, dir string, logicalFiles []string) error {
+func extractVerifiedBackup(ctx context.Context, s myspec.Spec, source myspec.Repository, ref myspec.BackupManifestRef, dir string, logicalFiles []string, runtime agent.EncryptionRuntime) error {
 	client, closeClient, err := s3Client(source)
 	if err != nil {
 		return err
@@ -138,6 +139,9 @@ func extractVerifiedBackup(ctx context.Context, s myspec.Spec, source myspec.Rep
 			logical := relative
 			if dot := strings.LastIndexByte(relative, '.'); dot >= 0 {
 				logical = relative[:dot]
+			}
+			if ref.EncryptionEntry != "" {
+				logical = strings.TrimSuffix(logical, ".xbcrypt")
 			}
 			match := false
 			for _, wanted := range logicalFiles {
@@ -172,6 +176,14 @@ func extractVerifiedBackup(ctx context.Context, s myspec.Spec, source myspec.Rep
 	defer reader.Close()
 	cmd := backupCommand(ctx, s, "xbstream", "-x", "-C", dir)
 	cmd.Stdin = reader
+	if ref.EncryptionEntry != "" {
+		cmd.Args = append(cmd.Args, "--decrypt=AES256")
+	}
+	closeKey, err := attachBackupKey(cmd, runtime, ref.EncryptionEntry)
+	if err != nil {
+		return err
+	}
+	defer closeKey()
 	return cmd.Run()
 }
 

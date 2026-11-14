@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Karakoram Authors
+
+package mysql
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KarakoramDev/Karakoram/internal/agentapi"
+	"github.com/KarakoramDev/Karakoram/internal/encryption"
+	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+)
+
+func TestEncryptionRendering(t *testing.T) {
+	for _, galera := range []bool{false, true} {
+		s := coreTestSpec()
+		if galera {
+			s.Galera = &myspec.Galera{Peers: []myspec.Peer{{Name: s.Member, Host: "mysql1", Port: 4567}}, GCacheSize: "128M"}
+		}
+		p := dataPaths(t.TempDir())
+		plain := renderConfig(s, p)
+		for _, option := range encryptedServerOptions {
+			if strings.Contains(plain, option+"=") {
+				t.Fatalf("unencrypted configuration added %s", option)
+			}
+		}
+		if strings.Contains(renderAccounts(s), "ALTER TABLESPACE") || len(keyringBackupArgs(s)) != 0 {
+			t.Fatal("unencrypted startup/backup changed")
+		}
+		s.Encrypted = true
+		s.Parameters = map[string]string{"default_table_encryption": "OFF", "binlog_encryption": "OFF"}
+		text := renderConfig(s, p)
+		for _, option := range encryptedServerOptions {
+			if !strings.Contains(text, "\n"+option+"=\"ON\"\n") {
+				t.Fatalf("missing protected encryption setting %s", option)
+			}
+		}
+		if galera && !strings.Contains(text, ";gcache.encryption=yes;allocator.disk_pages_encryption=yes") {
+			t.Fatal("Galera caches not encrypted")
+		}
+		sql := renderAccounts(s)
+		if alter, create := strings.Index(sql, "ALTER TABLESPACE mysql ENCRYPTION='Y';"), strings.Index(sql, "CREATE USER"); alter < 0 || alter > create {
+			t.Fatal("mysql tablespace must be encrypted before accounts exist")
+		}
+		for _, option := range encryptedServerOptions {
+			if err := myspec.ValidateParameters(map[string]string{option: "OFF"}); err == nil {
+				t.Fatalf("accepted encryption override %s", option)
+			}
+		}
+	}
+}
+
+func TestArtifactLocalKeyringConfigRewritesToken(t *testing.T) {
+	s := coreTestSpec()
+	s.Encrypted = true
+	s.ServerDir = t.TempDir()
+	s.Galera = &myspec.Galera{}
+	for _, dir := range []string{"bin", "lib/plugin", "bin/pxc_extra/pxb-8.4/lib/xtrabackup/plugin"} {
+		if err := os.MkdirAll(filepath.Join(s.ServerDir, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, token := range []string{"first-unlock", "second-unlock"} {
+		if err := writeKeyringConfig(s, "https://127.0.0.1:8215", "/public/broker-ca.pem", token); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(keyringConfigPath(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config map[string]string
+		if err := json.Unmarshal(raw, &config); err != nil {
+			t.Fatal(err)
+		}
+		if config["token"] != token || config["vault_ca"] != "/public/broker-ca.pem" || config["secret_mount_point"] != encryption.BrokerMount || config["secret_mount_point_version"] != "2" {
+			t.Fatal("unexpected keyring configuration")
+		}
+		info, err := os.Stat(keyringConfigPath(s))
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("keyring configuration permissions", err)
+		}
+	}
+	link, err := os.Readlink(filepath.Join(s.ServerDir, "bin/pxc_extra/pxb-8.4/lib/plugin"))
+	if err != nil || link != "xtrabackup/plugin" {
+		t.Fatal("bundled SST plugin path", err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(s.ServerDir, "bin/mysqld.my"))
+	if err != nil || string(manifest) != `{"components":"file://component_keyring_vault"}` {
+		t.Fatal("global manifest", err)
+	}
+	args := keyringBackupArgs(s)
+	if len(args) != 2 || args[0] != "--component-keyring-config="+keyringConfigPath(s) || strings.Contains(strings.Join(args, " "), "second-unlock") {
+		t.Fatal("keyring arguments must carry paths, not credentials")
+	}
+}
+
+func TestEncryptionConfigMustMatchSpec(t *testing.T) {
+	s := coreTestSpec()
+	for _, encrypted := range []bool{false, true} {
+		s.Encrypted = encrypted
+		raw, _ := json.Marshal(s)
+		c := agentapi.MemberConfig{Engine: "mysql", Member: s.Member, Role: s.Role, EngineSpec: raw}
+		if !encrypted {
+			c.Encryption = &agentapi.EncryptionConfig{}
+		}
+		if _, err := decodeSpec(c); err == nil {
+			t.Fatal("accepted inconsistent encryption configuration")
+		}
+	}
+}
+
+func TestEncryptionRotationIncludesPXCKey(t *testing.T) {
+	s := coreTestSpec()
+	statements := encryptionRotationStatements(s)
+	if len(statements) != 2 || statements[0] != "ALTER INSTANCE ROTATE INNODB MASTER KEY" || statements[1] != "ALTER INSTANCE ROTATE BINLOG MASTER KEY" {
+		t.Fatal("incorrect MySQL rotation statements")
+	}
+	s.Galera = &myspec.Galera{}
+	statements = encryptionRotationStatements(s)
+	if len(statements) != 3 || statements[2] != "ALTER INSTANCE ROTATE GCACHE MASTER KEY" {
+		t.Fatal("PXC rotation must rotate the Galera master key too")
+	}
+}

@@ -224,3 +224,73 @@ func TestGaleraInterruptedTransferIdentityRefreshRequiresSyncedOwnHistory(t *tes
 		t.Fatal("normal recovered member rejected", err)
 	}
 }
+
+func TestEncryptedGaleraJoinRequiresStagedConfigRemoval(t *testing.T) {
+	for _, staged := range []string{"file", "absent", "missing-directory", "removal-error"} {
+		t.Run(staged, func(t *testing.T) {
+			s, p, _ := galeraResetFixture(t)
+			s.Encrypted = true
+			if err := authorizeGaleraStart(s, p); err != nil {
+				t.Fatal(err)
+			}
+			staging := filepath.Join(p.data, "sst-xb-tmpdir")
+			config := filepath.Join(staging, "component_keyring_vault.cnf")
+			if staged != "missing-directory" {
+				if err := os.Mkdir(staging, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch staged {
+			case "file":
+				if err := os.WriteFile(config, []byte("ephemeral configuration"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "removal-error":
+				// Nonempty directory fails removal even when tests run as root.
+				if err := os.Mkdir(config, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(config, "blocker"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refresh := func() error {
+				connector := &groupTestConnector{t: t, queries: []groupQuery{{contains: "SELECT @@server_uuid", values: []driver.Value{resetTestServerUUID}}}}
+				db := sql.OpenDB(connector)
+				defer db.Close()
+				return refreshGaleraIdentity(t.Context(), db, s, p, myspec.GaleraStatusResponse{
+					ClusterStatus: "Primary", LocalStateComment: "Synced", Connected: true, Ready: true, StateUUID: resetTestStateUUID,
+				})
+			}
+			err := refresh()
+			if staged == "removal-error" {
+				if err == nil {
+					t.Fatal("declared join complete despite staged configuration removal failure")
+				}
+				if _, err := os.Stat(filepath.Join(p.root, galeraUnsyncedMarker)); err != nil {
+					t.Fatal("failed cleanup consumed unfinished-join marker", err)
+				}
+				receipt, receiptErr := readGaleraIdentity(s, p)
+				if receiptErr != nil || !receipt.Pending {
+					t.Fatal("failed cleanup consumed join authorization", receiptErr)
+				}
+				if err := os.Remove(filepath.Join(config, "blocker")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(config); err != nil {
+					t.Fatal(err)
+				}
+				err = refresh()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(config); !os.IsNotExist(err) {
+				t.Fatal("staged configuration survived completed join", err)
+			}
+			if _, err := os.Stat(filepath.Join(p.root, galeraUnsyncedMarker)); !os.IsNotExist(err) {
+				t.Fatal("successful cleanup did not finish join", err)
+			}
+		})
+	}
+}

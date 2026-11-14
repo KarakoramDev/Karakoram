@@ -50,6 +50,9 @@ func (e *Runner) wsrepRecover(ctx context.Context, n *agent.Node) (myspec.WSRepR
 	if _, err := guardInitialization(s, p); err != nil {
 		return out, err
 	}
+	if err := prepareKeyring(n, s); err != nil {
+		return out, err
+	}
 	out, err = recoverGaleraPosition(ctx, s, p)
 	if err != nil {
 		return out, err
