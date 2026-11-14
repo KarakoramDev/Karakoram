@@ -4,6 +4,66 @@
 
 Upgrade the control plane and recover its state; engine-version changes are separate operations documented under each engine.
 
+## Upgrading to v0.5.0
+
+[Encryption at rest](encryption.md) is opt-in for new clusters. Existing clusters
+are not encrypted by Karakoram and are unaffected; enabling Karakoram encryption
+requires a logical copy into a new encrypted cluster, not an in-place update.
+
+Supported engines are PostgreSQL 17/18 (single, HA and Citus), Supabase PG17,
+MySQL 8.4 and PXC 8.4. MongoDB encryption is not yet supported: every MongoDB
+version rejects `spec.encryption` until client-side encrypted backups ship in a later release.
+
+MongoDB `engineConfig` can no longer set `security.enableEncryption`,
+`security.encryptionCipherMode` or `security.vault` on new clusters, and edits
+cannot add, change or remove them. Existing clusters that already set them keep
+running with their values unchanged through the upgrade and unrelated edits;
+mongod needs the same settings to read data it encrypted under them.
+
+**Losing the KMS key or access to the KMS makes all data of this cluster,
+including every backup, permanently unrecoverable.** Preserve KMS backups/escrow
+and test restore before relying on encrypted recovery.
+
+1. Take the [consistent pre-upgrade state backup](#consistent-pre-upgrade-state-backup)
+   and preserve the installation master key and previous executable.
+2. Upgrade the control plane. Store migration **018** adds the encryption keyring
+   and engine-key ciphertext tables. Preserve the pre-upgrade state for rollback;
+   do not point an older binary at migrated state.
+3. Review custom RBAC policies and token restrictions: the namespaced
+   **`kms-providers`** resource has read/create/update/delete actions, and
+   **`clusters:unlock`** is separate from cluster update/read. Default
+   administrators manage providers; operators/viewers can read them, and
+   operators can unlock while viewers cannot.
+4. Upgrade member agents before creating encrypted clusters: **encrypted clusters
+   require v0.5.0 agents**. Old agents remain compatible with unencrypted
+   clusters during a rolling control-plane/agent upgrade; a control-plane
+   upgrade does not replace agent executables.
+5. Register and verify a KMS provider, then follow the
+   [creation and restore procedure](encryption.md#create-an-encrypted-cluster).
+   In manual mode arrange human unlock after every agent/container restart,
+   including rolling agent maintenance; Locked members cannot satisfy database
+   health gates. Database-only restarts under a running unlocked agent keep the
+   member unlocked.
+
+MCP exposes only public KMS list/get and encryption status reads. KMS provider
+writes/verification, cluster unlock and encryption rotation are never exposed
+through MCP, including in readwrite mode.
+
+### Encrypted engine upgrades and backup deletion
+
+v0.5.0 supports minor upgrades but refuses major-version upgrades of encrypted
+PostgreSQL and Supabase clusters:
+
+```text
+major-version upgrade of encrypted clusters is not supported in this release; restore a logical copy into a new encrypted cluster
+```
+
+Create a new encrypted cluster and logically copy the data for a major-version
+change. MySQL/PXC encryption is 8.4-only. Encrypted PostgreSQL backup-set deletion
+needs an unlocked live member; retained/retired sets cannot be deleted
+individually, though whole-repository deletion remains possible. See
+[encrypted backup deletion](encryption.md#delete-encrypted-postgresql-backups).
+
 ## Upgrading to v0.4.11
 
 When upgrading from v0.4.9 or earlier, also follow

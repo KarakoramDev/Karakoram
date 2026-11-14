@@ -156,8 +156,8 @@ are deliberately unavailable through MCP.
 
 **Rotate keys…** requires `clusters:update`; manual mode asks for a one-time
 credential. It rewraps the keyring under the newest KMS key version and rotates
-PostgreSQL and MySQL/PXC engine master keys online. PSMDB encryption is not supported
-in v0.5.0. The cluster root key is not replaced. Follow **View operation** in the acceptance notice and inspect the
+PostgreSQL and MySQL/PXC engine master keys online. MongoDB encryption is not yet
+supported. The cluster root key is not replaced. Follow **View operation** in the acceptance notice and inspect the
 panel's last-rotation phase rather than treating acceptance as completion.
 
 ## Data MCP

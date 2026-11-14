@@ -83,6 +83,21 @@ Destructive tools require a human elicitation response. The server writes the ap
 
 Readonly mode classifies side effects, not confidentiality: secret-bearing operations return actual material when authorized, returned logs, events and database-controlled strings are untrusted data, and tool annotations are guidance while REST authorization and server-side confirmation are enforcement. The [agent access security model](security.md#agent-access-mcp-security-model) describes credentials, enforcement and what is not protected. Operationally: the public URL must match the control plane origin (other browser `Origin` values are rejected), run behind HTTPS, and store the master key securely because confirmation state and retry identities use keys derived from it.
 
+### Encryption and KMS exclusion
+
+`kms_provider_list` and `kms_provider_get` expose namespaced public KMS
+configuration, configured-credential status and public key identity under normal
+RBAC; they never return credentials. Cluster/status tools can report encryption
+mode, key identity/KCV and Locked members.
+
+**KMS provider create/update/delete/verify, cluster unlock and encryption rotation
+are never exposed through MCP**, even with readwrite mode, credential-reveal
+permissions or human elicitation support. Do not supply KMS credentials in MCP
+cluster-create requests. A human uses [CLI](cli.md), [API](api.md#encryption-and-kms-providers)
+or [UI](web-ui.md) for these operations. Manual-mode members remain Locked after
+every agent/container restart until that human unlocks them; an MCP client can observe but cannot
+clear that state. Read the [data-loss warning and threat model](encryption.md).
+
 ## Connect with OAuth
 
 Set `KARAKORAM_OAUTH=on` and restart the control plane. [OAuth](https://oauth.net/2/) is off by default.

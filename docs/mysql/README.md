@@ -41,6 +41,26 @@ to 8.0 first, verify the recovered data, then upgrade to 8.4; do not restore an
 clusters. The existing 8.0 server and XtraBackup 8.0.35-36 artifact locks remain
 available for recovery and migration, not renewed community security support.
 
+## Encryption at rest
+
+New MySQL/PXC **8.4** clusters support immutable `spec.encryption`; 8.0 rejects it.
+Native keyring encryption covers InnoDB data, redo/undo, binlogs and temporary
+files; PXC additionally encrypts Galera caches. Backup payloads and PITR archives
+are encrypted, but file/table names and some backup metadata remain visible.
+Karakoram decrypts supported v1 binlogs in memory for replay and rejects unknown
+versions. Old keys remain retained for historical archives.
+
+**Losing the KMS key or access permanently loses all data and every backup.**
+Read [encryption](../encryption.md) for modes, manual restart/unlock and rotation,
+and [backup limits](backups.md#encryption-at-rest). Migration requires `mysqldump`
+into a new encrypted cluster; dumps explicitly requesting `ENCRYPTION='N'` are
+not automatically converted.
+
+PXC engine-key rotation includes `ALTER INSTANCE ROTATE GCACHE MASTER KEY`
+alongside InnoDB and binlog master-key rotation. GCACHE rotation takes effect
+cluster-wide, so a single rotation operation can create several key versions;
+all versions are retained. Encryption is supported only on 8.4.
+
 ## Create
 
 The UI's **New cluster** wizard lists both engine drivers. Choose a catalog preset, inspect topology and resources, then review TLS, exposure, backups and engine options. **MySQL access** is available on both engine drivers when authorized. A successful create response accepts asynchronous work; wait for the observed generation, member health and application connectivity.

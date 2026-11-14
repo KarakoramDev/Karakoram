@@ -4,14 +4,45 @@
 
 [PostgreSQL](https://www.postgresql.org/) and [Supabase](https://supabase.com/) use [pgBackRest](https://pgbackrest.org/) physical backups and WAL in registered [S3](https://aws.amazon.com/s3/)-compatible storage. Read [shared storage, schedules, restore and clone procedures](../backups.md), including namespace permissions and endpoint verification. Database backups and control-plane state/master-key backups protect different assets.
 
+## Encryption at rest
+
+[Encrypted PostgreSQL/Supabase clusters](../encryption.md) encrypt every
+pgBackRest backup and WAL archive with a CRK-derived repository passphrase.
+They pin **pgBackRest 2.60.0**, including the RNG correction described below.
+Archive/restore wrappers handle plaintext WAL in memory-backed temporary storage.
+pgBackRest page-checksum validation is disabled (`checksum-page=n`); PostgreSQL
+still checks pages after decryption on read. Replica seeding uses
+`pg_tde_basebackup --encrypt-wal`.
+
+Restore/PITR requires KMS access, the wrapped keyring and engine-key ciphertexts
+in control-plane state. Encrypted sources require an encrypted target with the
+same KMS provider; physical unencrypted-to-encrypted restore is refused. Migrate
+existing plaintext databases with `pg_dump`/`pg_restore` into a new encrypted
+cluster. **KMS key/access loss makes every backup permanently unrecoverable.**
+
+The control plane never reads encrypted pgBackRest metadata. Individual live
+backup-set deletion runs on an unlocked member; without one it fails retryably:
+`encrypted backup deletion needs an unlocked member`.
+Unlock a member before retrying.
+
+Retained or retired sets (deleted cluster or old generation) refuse individual
+deletion with
+`encrypted retained or retired backup sets cannot be deleted individually; delete the whole repository instead`.
+Whole-repository deletion remains possible and removes all its recovery sets.
+Review retention dependencies before deleting it.
+
+Encrypted replica seeding copies the primary's encrypted `pg_tde` key metadata
+before streaming WAL. Principal-key rotation waits for backups/seeding;
+these operations are serialized. Major-version changes of encrypted clusters
+require a logical copy into a new encrypted cluster; minor upgrades still work.
+
 ## Encryption RNG security notice
 
 pgBackRest [2.59.3](https://pgbackrest.org/release.html#2.59.3) fixes unchecked
 random-number generation failures that could create weak encryption subkeys and
-salts. The current Percona Noble pin remains 2.59.1: as of 2026-11-05, 2.59.3 is
-not in the Percona PostgreSQL 16/17/18 Noble package indexes. The binary fix is
-not yet shipped through that package source. Repositories without pgBackRest
-encryption are not affected; storage-side S3 encryption is a separate mechanism.
+salts. Unencrypted clusters retain the Percona Noble 2.59.1 pin; encrypted
+clusters instead use pinned 2.60.0. Repositories without pgBackRest encryption
+are not affected; storage-side S3 encryption is a separate mechanism.
 
 Operators of encrypted repositories must follow the upstream
 [weak-encryption notice](https://pgbackrest.org/news.html#weak-encryption):
@@ -24,7 +55,7 @@ Operators of encrypted repositories must follow the upstream
    more zero bytes weak. That check cannot detect the older OpenSSL 1.0 failure
    mode described in the notice.
 2. Upgrade all backup/restore participants to a qualified 2.59.3-or-later build
-   when available, and correct any blocked OS randomness/OpenSSL configuration.
+   and correct any blocked OS randomness/OpenSSL configuration.
    **An upgrade does not replace existing weak stanza keys.** They were generated
    by `stanza-create` and continue encrypting new WAL and manifests afterward.
 3. If either stanza subkey is weak, create the stanza in a **new repository**;

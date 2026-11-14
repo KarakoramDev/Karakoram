@@ -152,8 +152,8 @@ single-use redemption.
 
 Human unlock authorizes only data members with a fresh `Locked` report and binds
 each delegation to that agent process's session. If no member qualifies, the API
-returns `409` with non-secret per-member state reasons; a partial unlock returns
-only the members actually authorized. A restart requires a new human request.
+returns `409`, with non-secret per-member state reasons only for callers that can also read the cluster; a partial unlock returns
+only the members actually authorized. An agent/container restart requires a new human request.
 
 `Delegate` sends `X-Vault-Wrap-TTL` on Transit decrypt and accepts only wrapping
 metadata, not plaintext. `Redeem` checks `sys/wrapping/lookup` for the exact

@@ -60,6 +60,27 @@ digest and verify the pooler's SQL ports over the private IPv6 network; a Go
 environment change alone does not retrofit the old Supavisor binary.
 
 
+## Encryption at rest
+
+New Supabase PG17 clusters support the PostgreSQL core's `spec.encryption`:
+encrypted database tables/indexes/TOAST, WAL and pgBackRest backups/PITR.
+System catalogs/statistics samples and executor spill files remain plaintext.
+This does not encrypt external Supabase Storage objects or every application's
+component files. Encrypted PostgreSQL uses pgBackRest 2.60.0 with backup-side
+page-checksum validation disabled; PostgreSQL still verifies checksums on read.
+
+**KMS loss permanently loses database data and every database backup.** See
+[encryption](../encryption.md) for modes, creation, manual restart/unlock and
+migration, and [PostgreSQL backups](../postgres/backups.md#encryption-at-rest).
+
+v0.5.0 refuses major-version upgrades of encrypted Supabase clusters with
+`major-version upgrade of encrypted clusters is not supported in this release; restore a logical copy into a new encrypted cluster`.
+Minor upgrades work; the supported database major remains PG17. Replica seeding
+copies encrypted key metadata before WAL streaming, and principal-key rotation
+waits for backups/seeding. Individual encrypted backup deletion needs an unlocked
+live member; retained/retired sets require whole-repository deletion. See
+[PostgreSQL recovery](../postgres/backups.md#encryption-at-rest).
+
 ## Create
 
 Inspect `karactl providers get supabase -o json`. Save `supabase.yaml`:

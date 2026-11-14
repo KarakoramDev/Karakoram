@@ -178,6 +178,39 @@ Fleet disruption requests and cluster updates support `ignoreMaintenanceWindow=t
 
 Installation-wide agent rollout, control-plane backup and notification routes use `settings:read` or `settings:update`, not cluster permissions. Notification destinations and credentials are write-only; omitted secrets on replacement are retained only for an unchanged destination identity. Backup-drill creation uses `restores:create` on the source cluster; report reads use `restores:read`. Drill and control-plane backup responses are durable reports rather than cluster `Operation` resources: poll their respective inventories. See [notifications](notifications.md), [state recovery](control-plane-backup.md) and [restore drills](backup-drills.md).
 
+## Encryption and KMS providers
+
+Follow the [encryption guide](encryption.md) for the mandatory permanent-data-loss
+warning, supported versions, custody modes and create-time escrow check.
+Encryption is immutable `spec.encryption`, with `mode`, namespace-local `kms`
+and required `acknowledgeDataLoss: true`; manual creation additionally supplies
+a write-only one-time `credential`. Ordinary `status.encryption` reads show key
+identity, KCV, Locked members and last rotation, never credentials or data keys.
+
+v0.5.0 supports PostgreSQL 17/18 (single, HA and Citus), Supabase PG17,
+MySQL 8.4 and PXC 8.4. MongoDB encryption is not yet supported: every version
+rejects `spec.encryption` until client-side encrypted backups ship in a later release.
+
+| Method/path (relative to `/api/v1`) | Contract |
+| --- | --- |
+| `GET /kms-providers`, `GET /kms-providers/{kms}` | Namespaced, permission-filtered public configuration and credential-configured flag; `kms-providers:read` |
+| `POST /kms-providers` | `{name, type: \"vault\", config, description?, credential?}`; credential is write-only |
+| `PUT /kms-providers/{kms}` | `{config, description?, credential?}`; omitted credential retains the sealed value |
+| `DELETE /kms-providers/{kms}` | Refused while clusters/retained keyrings reference it |
+| `POST /kms-providers/{kms}/verify` | `{credential?}`; stored or one-time credential; inspect `verified` and returned key identity |
+| `POST /clusters/{cluster}/unlock` | `{credential, ttlSeconds?}`; TTL 60–3600 seconds, default 600; `clusters:unlock`; returns `members`/`expiresAt`, not startup completion |
+| `POST /clusters/{cluster}/encryption/rotate` | `{credential?}`; required in manual mode; `clusters:update`; returns **202 Operation** |
+
+Use `namespace=NS` as for other namespaced resources. Provider create/update/delete
+uses the corresponding `kms-providers` action; verify uses update. Referenced
+provider configuration changes are guarded. Automatic credentials are sealed;
+manual credentials and pending member delegations are never persisted.
+
+MCP exposes **only `kms_provider_list` and `kms_provider_get`** from this provider
+family. Provider create/update/delete/verify, unlock and encryption rotation are
+**not exposed**, regardless of MCP mode. Encryption-bearing cluster creation is
+subject to the same human-only credential boundary; use CLI/API/UI.
+
 ## Namespace parameters and lifecycle
 
 Object routes and creation default to **`default`**. Omitting `namespace` on cross-cluster collections (`/clusters`, `/operations`, `/events`, `/events/stream`, `/orphaned-volumes`, `/backup-storages`, root `/metrics`) includes all authorized namespaces; pass `namespace=NAME` to filter. Omit it rather than sending an empty value. Namespace is part of resource identity: retain it in caches and links.

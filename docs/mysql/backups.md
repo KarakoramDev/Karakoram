@@ -6,6 +6,27 @@
 
 Replication is not a backup. Register and verify an [S3](https://aws.amazon.com/s3/) backup storage, select it on the cluster, schedule full backups and test recovery into an independent cluster. Use the shared [backup storage and retention guide](../backups.md) for permissions and storage registration; [MySQL](https://www.mysql.com/)/[PXC](https://docs.percona.com/percona-xtradb-cluster/) use the engine driver-specific rules below.
 
+## Encryption at rest
+
+[Encrypted MySQL/PXC 8.4 clusters](../encryption.md) encrypt XtraBackup streams
+with `--encrypt=AES256` and a key derived from the cluster root key. Restore
+uses `xbstream -x --decrypt` with its key supplied through an inherited pipe,
+never a key file on disk; the target must be unlocked and able to reach the KMS.
+Encrypted backup recovery requires an encrypted target using the same KMS
+provider. Physical unencrypted-to-encrypted restore is refused; use a logical
+`mysqldump` import into a new encrypted cluster instead. Review dump declarations:
+explicit `ENCRYPTION='N'` is not converted to encrypted tables.
+
+Stream entry names reveal file/table names. `xtrabackup_checkpoints`,
+incremental `.meta` files and local `--extra-lsndir` metadata are plaintext.
+Archived binlogs remain encrypted; their sidecars expose GTID sets, positions
+and timestamps, not row data. Karakoram decrypts binlogs in memory for replay
+and indexing, supports encrypted format v1 and fails closed on unknown versions.
+Soft-deleted old binlog keys remain available for retained archives.
+
+**Loss of the KMS key or access makes every backup and archive permanently
+unrecoverable.** Preserve control-plane keyring/engine-key state and test restore.
+
 ## Physical backup chains
 
 Both engine drivers stream [XtraBackup](https://docs.percona.com/percona-xtrabackup/) through `xbcloud` to S3 without staging the full archive locally. Types are `full` and LSN-based `incremental`, not `logical`, `physical`, `diff` or `incr`. Each incremental depends on a successful parent in the same repository incarnation and server major. Preserve the full root and every intervening incremental. The pinned compatible XtraBackup release performs its normal server-version check; numerical patch values across the two products are not directly comparable.

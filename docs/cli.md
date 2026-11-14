@@ -111,7 +111,7 @@ credential when none is supplied in noninteractive use. Delete uses standard
 confirmation (`--yes` for automation); referenced providers cannot be deleted.
 
 Encryption is immutable and supported only for new PostgreSQL 17/18 (including
-Citus), Supabase PostgreSQL 17 and MySQL/PXC 8.4 clusters. PSMDB encryption is not supported in v0.5.0.
+Citus), Supabase PostgreSQL 17 and MySQL/PXC 8.4 clusters. MongoDB encryption is not yet supported (planned for a later release).
 All engines use `clusters create`. Mode requires `--kms` and explicit
 `--acknowledge-data-loss`; interactive confirmation is not a substitute.
 With `-f`, set mode, KMS and `acknowledgeDataLoss: true` in `spec.encryption`;

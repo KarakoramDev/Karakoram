@@ -6,6 +6,31 @@ These cross-engine constraints define the operating model; engine-specific limit
 
 - **PSMDB 6.0 is EOL (2025-07-31).** New empty clusters must use 7.0 or 8.0; the create wizard disables 6.0. Existing clusters remain manageable and can upgrade 6.0→7.0→8.0 with adjacent FCV gates. Validated API/CLI `spec.dataSource` recovery of existing same-major data remains admitted, not guaranteed by current vendor PBM support. Its retained mongosh 2.8.3 lacks the bundled TLS-root fix shipped for supported lines. See [MongoDB lifecycle and recovery](mongodb/README.md).
 
+## Encryption at rest
+
+[Encryption](encryption.md) is a new-cluster-only setting for PostgreSQL 17/18,
+Supabase PG17 and MySQL/PXC 8.4. Other engines/versions reject it. MongoDB encryption is
+not yet supported; it is planned for a later release, once client-side encrypted backups are ready.
+Losing the KMS key or access makes cluster data and **every backup permanently
+unrecoverable**. Restore needs the original KMS provider and retained key material;
+physical unencrypted-to-encrypted recovery is refused.
+
+Manual-mode agent/container restarts require human unlock and can lose quorum; unlock
+and all KMS-credential operations are never available through MCP. Automatic
+mode trusts the control plane with a sealed KMS credential. Running members,
+memory, engine logs and cached credentials remain exposed to runtime compromise.
+PostgreSQL catalogs/statistics and executor spills remain plaintext; MySQL backup
+names/metadata remain visible. See the [threat model](encryption.md#protection-and-threat-model)
+and [engine limitations](encryption.md#engine-limitations) before enabling it.
+
+Major-version upgrades of encrypted PostgreSQL and Supabase are refused
+in v0.5.0; logically copy into a new encrypted cluster instead. Minor upgrades
+work; MySQL/PXC encryption is 8.4-only. Encrypted PostgreSQL live backup-set
+deletion needs an unlocked member. Retained/retired sets cannot be deleted
+individually; whole-repository deletion remains possible. See
+[version upgrades](encryption.md#version-upgrades) and
+[backup deletion](encryption.md#delete-encrypted-postgresql-backups).
+
 ## Zerops failure domains and storage
 
 - **No anti-affinity guarantee on [Zerops](https://zerops.io/).** Separate services/volumes and dedicated CPU do not prove independent hosts, racks or zones. One host failure can remove several voters. Placement groups are best-effort observations: missing/changing signals can produce unknown, false or stale groups; distinct groups do not certify future separation. The [Dokploy](dokploy.md) and [Nomad](nomad.md) providers pin each member's volume to a node and keep one replica set or cluster on distinct nodes while enough nodes exist; they report that node as authoritative placement but cannot protect against shared racks or physical hosts below the scheduler.

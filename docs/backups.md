@@ -21,6 +21,27 @@ Use [backup drills](backup-drills.md) to restore successful backups into disposa
 
 Backup payload transfer to [S3](https://aws.amazon.com/s3/) does not use the management relay; remote administration requests may. Control-plane storage verification does not prove member connectivity. Engine backups and [control-plane state backups](operations.md#control-plane-state-backup-and-recovery) protect different assets. [Zerops](https://zerops.io/) live volume archives are not consistent engine backups.
 
+## Encryption at rest
+
+Every backup and PITR archive of an [encrypted cluster](encryption.md) is
+encrypted. **Losing the KMS key or access permanently loses every backup as well
+as live data.** Recovery needs KMS access, retained wrapped keyrings/engine-key
+ciphertexts in control-plane state, and the installation master key. Test restore
+and PITR with those dependencies, including after source deletion.
+
+An encrypted backup requires an encrypted target using the **same KMS provider**;
+encrypted-to-unencrypted and cross-provider recovery are refused. Physical
+unencrypted-to-encrypted restore is refused; migrate by logical copy into a new
+encrypted cluster. Use a complete create request carrying `spec.encryption` for
+new encrypted recovery targets; the required data-loss acknowledgement must be
+explicit. Manual targets need human unlock after each agent/container restart.
+
+PostgreSQL/Supabase use encrypted pgBackRest repositories; MySQL/PXC encrypt
+XtraBackup payloads and archive encrypted binlogs. File names and some MySQL
+metadata remain visible. MongoDB encryption is not yet supported; it is planned
+for a later release, once client-side encrypted backups are ready. See
+[engine limitations](encryption.md#engine-limitations).
+
 ## Register S3 storage
 
 Create the bucket separately. In **Settings → Backup storages**, register an existing [S3](https://aws.amazon.com/s3/)-compatible destination in the cluster's namespace. Cluster backup settings and schedules resolve storage names within that namespace.

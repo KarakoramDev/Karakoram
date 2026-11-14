@@ -16,6 +16,16 @@ Use [PBM](https://docs.percona.com/percona-backup-mongodb/) for consistent [Mong
 
 Register and verify [S3](https://aws.amazon.com/s3/) storage using [Backups and storage](../backups.md), which owns common inventory, schedule/count-retention and retained-backup flows. Verification from the control plane does not prove every member can reach S3. Preserve state, original encryption key and storage credentials; object storage alone cannot reconstruct recovery ownership.
 
+## Encryption at rest
+
+MongoDB encryption is not yet supported; it is planned for a later release. Client-side
+encrypted backups are not ready yet, so Karakoram does not offer client-side
+encrypted PBM backups or PITR archives in this release. Storage-provider
+encryption is not a substitute for encryption before data leaves the member.
+Existing unencrypted PBM backup
+and recovery behavior is unchanged. See [encryption](../encryption.md) for
+supported engines.
+
 ## On-demand backups and schedules
 
 ```sh

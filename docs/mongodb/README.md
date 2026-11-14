@@ -25,6 +25,14 @@ Query your installation with `karactl providers get psmdb -o yaml`. Catalog defa
 
 PSMDB 6.0 [reached end of life on 2025-07-31](https://www.percona.com/release-lifecycle-percona-software-for-mongodb/). Fresh 6.0 creates are rejected with `spec.version` / `unsupported` and disabled in the create wizard. Existing 6.0 clusters keep running and remain editable; upgrade through 7.0 to 8.0, raising FCV at each adjacent major. Recovery of existing 6.0 data remains possible through the API/CLI with a validated `spec.dataSource` (succeeded same-major/topology backup or observed PITR window), including retained backups whose source cluster is gone. This is a recovery-only exception, not renewed vendor support. The current PBM compatibility matrix excludes 6.0; retain and qualify existing recovery tooling/backups before migration.
 
+## Encryption at rest
+
+MongoDB encryption is not yet supported; it is planned for a later release. All PSMDB
+versions reject `spec.encryption` because client-side encrypted backups are not ready yet.
+Native WiredTiger encryption alone does not protect every backup and PITR object
+before it leaves the member. Existing unencrypted clusters and PBM recovery are
+unchanged. See [encryption](../encryption.md) for supported engines.
+
 ## How it runs
 
 Each mongod has a singleton Zerops runtime and persistent Local Storage volume. Karakoram deploys its agent and pinned Percona packages, bootstraps the first member through MongoDB's localhost exception, and establishes reserved management accounts. Sharded creation initializes config servers, shard sets and routers, then registers shards.
@@ -63,7 +71,7 @@ Use the [replica-set checklist and CLI alternative](replica-sets.md) or [sharded
 - Singletons incur maintenance downtime; multiple voters do not establish [independent failure domains](../limitations.md).
 - The RAM floor is for disposable tiny workloads, not a load/recovery guarantee; reserve WiredTiger/PBM headroom.
 - No arbitrary package versions, downgrades or skipped-major upgrades; [binary upgrades and explicit FCV](operations.md) are separate.
-- Overrides cannot replace managed networking/authentication/TLS/replication/sharding/process/logging/dbpath/cache settings.
+- Overrides cannot replace managed networking/authentication/TLS/replication/sharding/process/logging/dbpath/cache settings. Native encryption settings (`security.enableEncryption`, `security.encryptionCipherMode`, `security.vault`) are refused on new clusters and edits cannot add, change or remove them; clusters that set them before v0.5.0 keep their values unchanged.
 - Public seeds are not external replica-set HA; read [public exposure and discovery](access-and-tls.md#public-exposure-and-discovery).
 - Shared [SeaweedFS](https://seaweedfs.com/) dbpaths and live volume archives are not supported MongoDB recovery substitutes; use [PBM](backups.md).
 - Restore is disruptive, compatibility-bound and not necessarily a complete logical rollback; [restore and clone](backups.md) define coverage and retained-snapshot requirements.

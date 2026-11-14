@@ -130,6 +130,28 @@ Target policy refreshes on changes/reconnect and every thirty seconds. Relay cer
 
 A relay is a management failure point with a shared ordered carrier, not a replication path or application VPN. Its outage can interrupt observations, configuration and backup control while engines continue running. Backup data paths differ by engine; do not assume a universal member-to-[S3](https://aws.amazon.com/s3/) route.
 
+## Database encryption at rest
+
+[Encryption at rest](encryption.md) separately protects supported database files
+and backup payloads; the control-plane secret sealing below does not provide it.
+**Loss of the KMS key or access permanently loses the cluster and every backup.**
+Keep independent KMS backups/escrow and test recovery.
+
+The external KEK stays in Vault/OpenBao Transit. Control-plane state holds wrapped
+cluster root keys and sealed engine-key ciphertexts, including historical keys
+needed by retained backups after deletion. Preserve state backups and the
+installation master key as well as the KMS. Automatic mode persists a sealed KMS
+credential in the control plane; manual credentials are used once and never
+persisted. Members redeem single-use delegations directly at the KMS.
+
+This does not protect running members' plaintext keys/pages/caches, encrypt RAM,
+or defend against control-plane-plus-credential compromise in automatic mode or
+a malicious KMS operator. Same-platform automatic deployments warn that the key
+is reachable from that platform. Catalog/spill/log and backup metadata exposure
+is documented in the [engine limitations](encryption.md#engine-limitations).
+Human unlock uses CLI/API/UI and `clusters:unlock`; **MCP never exposes unlock,
+KMS provider writes/verification or encryption rotation**.
+
 ## Secrets at rest
 
 Recoverable values use **HKDF-SHA-256-derived AES-256-GCM** from `KARAKORAM_MASTER_KEY`: a 32-byte key, salt `karakoram/secrets/v1`, info `AES-256-GCM`, fresh random nonce per value and authenticated storage-identity binding. This is direct secret-value encryption, not wrapped per-value keys. It encrypts neither the [SQLite](https://sqlite.org/) file as a whole nor engine data files.

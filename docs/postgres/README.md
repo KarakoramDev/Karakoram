@@ -34,6 +34,32 @@ and installed in one privileged shell inside a fresh root-owned private staging
 directory. Cleanup removes that directory on exit; installation never consumes a
 package from a fixed pathname writable by the runtime user.
 
+## Encryption at rest
+
+New PostgreSQL **17/18** clusters support `spec.encryption` for single, HA and
+distributed/Citus topologies; PostgreSQL 16 rejects it. `pg_tde` encrypts user
+tables/indexes/TOAST and WAL, but system catalogs (including `pg_statistic` value
+samples) and executor spill files in `pgsql_tmp` remain plaintext. Replicas use
+`pg_tde_basebackup --encrypt-wal`. Encrypted clusters pin pgBackRest **2.60.0**
+and disable its page-checksum validation (`checksum-page=n`); PostgreSQL still
+verifies checksums on read after decryption.
+
+**KMS loss permanently loses the cluster and every backup.** See the
+[encryption guide](../encryption.md) for creation, manual restart/unlock,
+rotation and logical migration, and [encrypted backups](backups.md#encryption-at-rest).
+
+Encrypted initialization first runs a private socket-only postmaster, installs
+`pg_tde` in `postgres`, `template1` and `template0`, creates principal keys and
+stops it. The first public start already encrypts WAL; bootstrap WAL contains
+catalog/key setup only, not user data. New databases inherit `tde_heap`, and
+`pg_tde.enforce_encryption` rejects plain heap tables.
+
+Major-version upgrades of encrypted clusters are refused in v0.5.0 with
+`major-version upgrade of encrypted clusters is not supported in this release; restore a logical copy into a new encrypted cluster`.
+Minor upgrades work. Replica seeding copies encrypted `pg_tde` key metadata from
+the primary before the WAL stream; principal-key rotation waits for running
+backups/seeding because those operations are serialized.
+
 ## Dependency package rollouts
 
 Changing a control-plane APT pin does not update an existing member in place.
