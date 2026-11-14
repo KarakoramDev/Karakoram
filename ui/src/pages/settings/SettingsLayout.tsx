@@ -15,6 +15,7 @@ export function SettingsLayout() {
   const items = [
     { to: '/settings/namespaces', label: 'Namespaces', show: auth.can('namespaces', 'read') },
     { to: '/settings/backup-storages', label: 'Backup storages', show: auth.can('backup-storages', 'read') },
+    { to: '/settings/kms-providers', label: 'KMS providers', show: auth.can('kms-providers', 'read') },
     { to: '/settings/orphaned-volumes', label: 'Orphaned volumes', show: auth.can('clusters', 'read') },
     { to: '/settings/accounts', label: 'Accounts', show: auth.can('accounts', 'read') },
     { to: '/settings/rbac', label: 'Roles & permissions', show: auth.can('rbac', 'read') },

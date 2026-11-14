@@ -12,6 +12,7 @@ export type Resource =
   | 'backups'
   | 'restores'
   | 'backup-storages'
+  | 'kms-providers'
   | 'operations'
   | 'events'
   | 'audit'
@@ -23,7 +24,7 @@ export type Resource =
   | 'settings'
   | 'providers';
 
-export type Action = 'create' | 'read' | 'write' | 'update' | 'delete' | 'export' | 'reveal';
+export type Action = 'create' | 'read' | 'write' | 'update' | 'delete' | 'export' | 'reveal' | 'unlock';
 
 export const DEFAULT_NAMESPACE = 'default';
 
@@ -79,7 +80,7 @@ export function globMatch(pattern: string, value: string): boolean {
 }
 
 /** Resources whose policy objects normalize to namespace-qualified patterns. */
-const NAMESPACED: Partial<Record<Resource, true>> = { clusters: true, 'cluster-credentials': true, 'database-users': true, 'openbao-unseal-keys': true, backups: true, restores: true, 'backup-storages': true, operations: true, events: true, audit: true, monitoring: true };
+const NAMESPACED: Partial<Record<Resource, true>> = { clusters: true, 'cluster-credentials': true, 'database-users': true, 'openbao-unseal-keys': true, backups: true, restores: true, 'backup-storages': true, 'kms-providers': true, operations: true, events: true, audit: true, monitoring: true };
 
 /**
  * Mirrors the server policy effect: allowed when at least one matching allow

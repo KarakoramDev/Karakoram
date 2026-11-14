@@ -79,7 +79,7 @@ test('validateSpec mirrors the server share, seal, storage and TLS rules', () =>
   assert.match(validateOptions(persisted, true)[0]!, /token is required/);
   assert.deepEqual(validateOptions(persisted, false), []);
   // The wizard surfaces descriptor errors in the Basics step.
-  const provider: Schemas['Provider'] = { name: 'openbao', displayName: 'OpenBao', topologies: [{ type: 'cluster', displayName: 'Cluster', defaults: spec, componentSchemas: {}, limits: {} }], versions: [{ version: '2.7.1', major: '2', status: 'supported', default: true }], backupTypes: [], capabilities: ['monitoring', 'tls', 'publicExposure'], presets: [], upgradePaths: [] };
+  const provider: Schemas['Provider'] = { name: 'openbao', displayName: 'OpenBao', topologies: [{ type: 'cluster', displayName: 'Cluster', defaults: spec, componentSchemas: {}, limits: {} }], versions: [{ version: '2.7.1', major: '2', status: 'supported', default: true, encryption: false }], backupTypes: [], capabilities: ['monitoring', 'tls', 'publicExposure'], presets: [], upgradePaths: [] };
   assert.ok(validateWizard('bao', 'default', withOptions((o) => ({ ...o, unseal: { shares: 3, threshold: 4 } })), [], provider).basics.some((e) => /cannot exceed/.test(e)));
 });
 

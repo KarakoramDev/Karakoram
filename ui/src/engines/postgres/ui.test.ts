@@ -33,7 +33,7 @@ engines.supabase = supabaseUI;
 
 const spec: Schemas['ClusterSpec'] = { provider: 'postgres', version: '17.11.1', topology: { type: 'ha' }, components: { engine: { ...defaultComponent(undefined, 'engine'), replicas: 3 }, extra: { proxy: defaultComponent(undefined, 'proxy') } }, tls: { mode: 'requireTLS', ca: 'selfSigned' } };
 const topology: Schemas['ProviderTopology'] = { type: 'ha', displayName: 'HA', defaults: spec, componentSchemas: {}, limits: {} };
-const provider: Schemas['Provider'] = { name: 'postgres', displayName: 'PostgreSQL', topologies: [topology], versions: [{ version: spec.version, major: '17', status: 'supported', default: true }, { version: '18.6.1', major: '18', status: 'supported', default: false }], backupTypes: ['full', 'diff', 'incr'], capabilities: ['postgresAccess', 'backups', 'restores', 'pitr'], presets: [], upgradePaths: [] };
+const provider: Schemas['Provider'] = { name: 'postgres', displayName: 'PostgreSQL', topologies: [topology], versions: [{ version: spec.version, major: '17', status: 'supported', default: true, encryption: true }, { version: '18.6.1', major: '18', status: 'supported', default: false, encryption: true }], backupTypes: ['full', 'diff', 'incr'], capabilities: ['postgresAccess', 'backups', 'restores', 'pitr'], presets: [], upgradePaths: [] };
 const connection: Schemas['ConnectionSummary'] = { hosts: ['dbpx:5432'], publicHosts: ['db.example.org:5432'], uri: 'postgresql://dbpx:5432/postgres', endpoints: [{ name: 'supabase-api', url: 'https://api.example.org', public: true }, { name: 'studio', url: 'https://studio.example.org', public: true }] };
 const cluster: Schemas['Cluster'] = { namespace: 'default', name: 'db', generation: 1, createdAt: '', updatedAt: '', spec, status: { observedGeneration: 1, phase: 'Ready', members: [], conditions: [], connection } };
 
@@ -149,7 +149,7 @@ test('upgrade table labels both adjacent PostgreSQL major transitions as offline
     const minor = `${current!.split('.')[0]}.99.1`;
     const catalog: Schemas['Provider'] = {
       ...provider,
-      versions: [current!, minor, target!].map((version) => ({ version, major: version.split('.')[0]!, status: 'supported', default: false })),
+      versions: [current!, minor, target!].map((version) => ({ version, major: version.split('.')[0]!, status: 'supported', default: false, encryption: true })),
       upgradePaths: [minor, target!].map((to) => ({ from: current!, to, requiresBackup: true })),
     };
     const markup = render(createElement(UpgradesTab), { ...cluster, spec: { ...spec, version: current! } }, true, catalog);

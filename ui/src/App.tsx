@@ -25,6 +25,7 @@ import { DeleteTab } from '@/pages/clusters/detail/DeleteTab';
 import { EventsPage, NotFoundPage, OperationsPage } from '@/pages/GlobalPages';
 import { SettingsLayout } from '@/pages/settings/SettingsLayout';
 import { BackupStoragesPage } from '@/pages/settings/BackupStorages';
+import { KMSProvidersPage } from '@/pages/settings/KMSProviders';
 import { OrphanedVolumesPage } from '@/pages/settings/OrphanedVolumes';
 import { NamespacesPage } from '@/pages/settings/Namespaces';
 import { AccountsPage } from '@/pages/settings/Accounts';
@@ -84,6 +85,7 @@ const pageRoutes: RouteObject[] = [
               { path: 'orphaned-volumes', element: <OrphanedVolumesPage /> },
               { path: 'namespaces', element: <NamespacesPage /> },
               { path: 'accounts', element: <AccountsPage /> },
+              { path: 'kms-providers', element: <KMSProvidersPage /> },
               { path: 'rbac', element: <RbacPage /> },
               { path: 'api-tokens', element: <ApiTokensPage /> },
               { path: 'connected-apps', element: <ConnectedAppsPage /> },

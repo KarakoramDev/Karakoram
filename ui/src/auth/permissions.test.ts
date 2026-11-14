@@ -33,3 +33,17 @@ test('global audit grants and namespace-scoped denies compose per object', () =>
   assert.equal(evaluate(permissions, 'audit', 'read', 'prod/orders'), false);
   assert.equal(evaluate(permissions, 'audit', 'read'), true);
 });
+
+test('KMS provider permissions are namespace-scoped and unlock is separate from update', () => {
+  const permissions = [
+    { resource: 'kms-providers', action: 'read', object: 'prod/**', effect: 'allow' as const },
+    { resource: 'clusters', action: 'unlock', object: 'prod/orders', effect: 'allow' as const },
+  ];
+  assert.equal(evaluate(permissions, 'kms-providers', 'read'), true);
+  assert.equal(evaluate(permissions, 'kms-providers', 'read', 'prod/keys'), true);
+  assert.equal(evaluate(permissions, 'kms-providers', 'read', 'dev/keys'), false);
+  assert.equal(evaluate(permissions, 'kms-providers', 'update', 'prod/keys'), false);
+  assert.equal(evaluate(permissions, 'clusters', 'unlock', 'prod/orders'), true);
+  assert.equal(evaluate(permissions, 'clusters', 'update', 'prod/orders'), false);
+  assert.equal(evaluate(permissions, 'clusters', 'unlock', 'dev/orders'), false);
+});

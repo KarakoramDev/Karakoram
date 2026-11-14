@@ -16,7 +16,7 @@ import { pitrIntervals, validatePitrPoint } from './restore-point.ts';
 const resources: Schemas['Resources'] = { cpuMode: 'SHARED', minCpu: 1, maxCpu: 2, minRam: 1, maxRam: 2, minDisk: 5, maxDisk: 10 };
 const spec: Schemas['ClusterSpec'] = { provider: 'psmdb', version: '8.0.32-14', topology: { type: 'replicaSet' }, components: { engine: { replicas: 3, resources } }, tls: { ca: 'selfSigned', mode: 'requireTLS' }, exposure: { public: false, ipType: 'IPV6', allowlist: [] } };
 const topology: Schemas['ProviderTopology'] = { type: 'replicaSet', displayName: 'replicaSet', defaults: spec, componentSchemas: {}, limits: { engine: { allowedReplicas: [1, 3, 5, 7], minReplicas: 1, maxReplicas: 7 }, configServer: { allowedReplicas: [1, 3, 5, 7] }, router: { minReplicas: 1, maxReplicas: 32 } } };
-const provider: Schemas['Provider'] = { name: 'psmdb', displayName: 'MongoDB', topologies: [topology], versions: [{ version: spec.version, major: '8.0', default: true, status: 'supported' }], presets: [], upgradePaths: [], backupTypes: ['logical', 'physical'] };
+const provider: Schemas['Provider'] = { name: 'psmdb', displayName: 'MongoDB', topologies: [topology], versions: [{ version: spec.version, major: '8.0', default: true, status: 'supported', encryption: false }], presets: [], upgradePaths: [], backupTypes: ['logical', 'physical'] };
 const empty: Validation = { basics: [], topology: [], resources: [], backups: [], access: [] };
 
 test('Continue stays on every invalid step and advances only a valid step', () => {

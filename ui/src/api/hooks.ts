@@ -58,6 +58,24 @@ export function useBackupStorages(namespace?: string) {
   });
 }
 
+/** KMS providers in one namespace, or in every readable namespace when omitted. */
+export function useKMSProviders(namespace?: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.kmsProviderList(namespace),
+    queryFn: async () => {
+      const items: Schemas['KMSProvider'][] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await unwrap(api.GET('/kms-providers', { params: { query: { limit: 200, ...namespaceQuery(namespace), cursor } } }));
+        items.push(...page.items);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return { items };
+    },
+    enabled,
+  });
+}
+
 export function useOrphanedVolumes(enabled = true, namespace?: string) {
   return useQuery({
     queryKey: keys.orphanedVolumeList(namespace),

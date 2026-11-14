@@ -28,7 +28,7 @@ The app-shell switcher offers **All namespaces** and readable namespaces with to
 | Topology | Engine driver-supported members, components and configuration |
 | Resources | Per-component CPU mode and CPU/RAM/disk bounds |
 | Backups | Namespace-local storage, supported schedules and optional recovery source |
-| Access & TLS | Supported TLS/certificate options, private/public exposure, allowlist and monitoring |
+| Access & TLS | Supported TLS/certificate options, encryption at rest, private/public exposure, allowlist and monitoring |
 | Review | Complete request, aggregate runtime/resource footprint, volumes and placement limitations |
 
 Use **Continue** or **Back**; validation keeps you on the affected step. Names are 2–12 lowercase letters/digits, begin with a letter and must be unique in the namespace. Schedule retain counts must be positive integers.
@@ -45,6 +45,46 @@ PostgreSQL storage is selectable only when the OpenBao engine driver advertises 
 [Weaviate](weaviate/README.md) adds single/3–9-member topology with three fixed voters, typed modules/inference and full [S3](https://aws.amazon.com/s3/) backups. Review private-network requirements and topology-preserving [restore limits](weaviate/backups.md).
 
 Creation acceptance starts asynchronous work. Follow cluster health and desired-generation convergence, not just the success notification; see [operations and status](clusters.md#operations-and-status).
+
+### Encryption at rest
+
+> **Losing the KMS key or access to the KMS makes all data of this cluster, including every backup, permanently unrecoverable.**
+
+The **Access & TLS → Encryption at rest** section appears only when the selected
+catalog version advertises encryption support. The catalog, not a UI version
+allowlist, determines availability. Choose **Off**, **Automatic** or **Manual**,
+then a KMS provider in the cluster namespace:
+
+- **Automatic** uses a KMS credential stored sealed in the control plane and
+  unlocks members unattended. Running the control plane on the same platform as
+  the cluster is allowed, but warned: that platform can reach the credential and
+  therefore the key.
+- **Manual** requires a one-time KMS credential for the create-time key check.
+  Agent/container restarts leave members **Locked** until human unlock; database-only
+  restarts under a running unlocked agent stay unlocked. Rolling agent/container
+  maintenance waits for human unlock; manual clusters do not heal unattended.
+
+For either encrypted mode, the data-loss acknowledgement checkbox is required.
+**Create cluster** remains disabled until it is checked and the encryption
+fields are valid. Creation is refused until the KMS wrap/unwrap check succeeds.
+The credential is never included in the review or cached spec and is cleared
+after submission, including a failure; re-enter it to retry.
+Credential-only retries retain the submitted request's idempotency key; changing
+durable create settings starts a new attempt.
+
+Encryption is immutable after creation. You cannot enable it on an existing
+cluster, turn it off, or switch its KMS provider; migrate by logical copy into a
+new encrypted cluster. Every backup and PITR archive of an encrypted cluster is
+encrypted. Recovery from an encrypted backup must target an encrypted cluster
+with the same KMS provider; imported keyring entries remain necessary for
+source data and retained backups.
+
+This protects data **at rest**: volumes, platform snapshots, detached disks,
+copied data directories and backup objects. It does not protect a running member,
+the control plane together with its stored KMS credential in automatic mode, or
+against a malicious KMS operator, and it does not encrypt RAM. PostgreSQL system
+catalogs and executor spill files, engine logs and some backup metadata can
+remain plaintext.
 
 ## Cluster detail tabs
 
@@ -92,6 +132,34 @@ JWT rotation is not a **Functions & SMTP** UI action. Use `karactl -n NS supabas
 
 **Cluster → Backups → Backup now** requires a registered storage. Follow the operation and inventory to completion; acceptance does not mean a successful backup. Restore/clone dialogs can select a source namespace; see [backups and recovery](backups.md) for permissions and storage selection. For destructive retention choices, see [delete or suspend](clusters.md#delete-or-suspend).
 
+### Encryption panel and unlock
+
+An encrypted cluster's **Overview → Encryption at rest** panel shows its mode,
+KMS provider, observed state, locked members and last rotation. The keyring table
+shows each entry's KMS key name/version, key check value (KCV), imported/own
+origin and active/retained status. These are identifiers, not key material.
+The data-loss warning remains visible on every detail tab. If the control plane
+raises `EncryptionKeyReachableFromPlatform`, its warning message is shown too.
+
+The prominent **Locked** banner lists members that cannot start their database
+processes. **Unlock…** requires `clusters:unlock`. Its dialog accepts a one-time
+KMS credential (Vault token or AppRole SecretID) and a delegation validity of
+60–3600 seconds (default 600). After acceptance, it lists the response's members
+and exact expiry. This is time to collect a single-use delegation, not the
+member's session lifetime. Watch the observed encryption state and member health;
+an accepted unlock is not confirmation that the databases are running.
+
+Credentials remain only in the open dialog, never in URLs, browser storage,
+logs or the query/mutation cache. They are cleared on submission and close.
+An expired delegation needs another unlock. Unlock and KMS-credential operations
+are deliberately unavailable through MCP.
+
+**Rotate keys…** requires `clusters:update`; manual mode asks for a one-time
+credential. It rewraps the keyring under the newest KMS key version and rotates
+PostgreSQL and MySQL/PXC engine master keys online. PSMDB encryption is not supported
+in v0.5.0. The cluster root key is not replaced. Follow **View operation** in the acceptance notice and inspect the
+panel's last-rotation phase rather than treating acceptance as completion.
+
 ## Data MCP
 
 Supported clusters show a **Data [MCP](https://modelcontextprotocol.io/)** card on **Overview**, separate from database connection credentials. Inspect the phase, provider/upstream version, cluster-level access and diagnostic message. Copy the per-cluster endpoint or the `karactl mcp config --cluster <namespace>/<cluster>` command; the CLI, not the browser, mints the restricted token. A write command requests token scope but does not bypass owner RBAC or the installation write switch.
@@ -112,6 +180,7 @@ Placement evidence is provider-dependent. **Move member** replaces and synchroni
 | Settings page | Purpose |
 | --- | --- |
 | Backup storages | Register S3 credentials, inspect transport options and latest verification result; see [backups](backups.md) |
+| KMS providers | Register namespace-scoped Vault/OpenBao Transit configuration, manage write-only credentials, verify key identity and inspect references |
 | Namespaces | Add/validate projects, inspect relay health, rotate tokens and remove unused namespaces; see [namespaces](namespaces.md) |
 | Accounts, RBAC, API tokens, SSO | Account lifecycle, policy/effective-permission checks, one-time token creation and OIDC configuration; see [access control](access-control.md) |
 | Monitoring | Collection status and Prometheus guidance; scrape URL is installation-root `/metrics` |
@@ -123,6 +192,27 @@ Placement evidence is provider-dependent. **Move member** replaces and synchroni
 The sidebar **API specification** opens `/api/v1/openapi.yaml`. Settings never expose stored provider infrastructure credentials or the operator master key.
 
 The API-token creation dialog blocks double submission and reuses its retry key for an unchanged body. After creation, the one-time-secret panel provides `KARAKORAM_SERVER` / `KARAKORAM_TOKEN` CLI commands and the running [OpenAPI](https://www.openapis.org/) link. Store the secret before closing; prefer secret-manager injection over pasting secret-bearing commands into history or shared logs.
+
+### KMS providers
+
+**Settings → KMS providers** follows the namespace selection. Add a provider
+with its Vault/OpenBao HTTPS address, Transit mount, key name and token or
+AppRole authentication. Advanced fields accept a Vault namespace, TLS server
+name and public CA certificate. Do not paste credentials into public fields.
+
+The list shows only whether a credential is **configured**, never the stored
+value. A credential supplied on create/edit is stored sealed for automatic
+unlock; leave it empty on create for a manual-only provider, or on edit to
+retain an existing credential. **Verify access…** uses the stored credential or
+an optional one-time replacement for that check only. It reports the verified
+key identity, minimum decrypt version, rotation capability, check time and any
+verification error.
+
+**Used by** shows cluster/retained-keyring references. Delete is disabled and
+explained while references remain; public configuration is read-only while in
+use, but description and credential replacement remain editable. The server
+enforces these restrictions too. Deleting an unused record does not delete the
+external KMS key.
 
 ## Events history and live rows
 

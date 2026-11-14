@@ -27,6 +27,7 @@ import { DataMcpSection } from './DataMcpSection';
 import { supportsDataMcp } from './datamcp';
 import { isMySQL } from '@/engines/mysql/spec';
 import { agentBuildState, placementCopy } from './ops-state';
+import { EncryptionPanel } from './Encryption';
 
 export function OverviewTab() {
   const { cluster, provider, namespace, name, base, can } = useClusterContext();
@@ -114,6 +115,7 @@ export function OverviewTab() {
           </div>
         </Card>
       </div>
+      <EncryptionPanel key={`${namespace}/${name}`} />
 
       {placement.error ? <ErrorBlock error={placement.error} retry={() => placement.refetch()} /> : null}
       <Callout tone={colocated.length ? 'warn' : 'info'} title={placementNotice.title}>

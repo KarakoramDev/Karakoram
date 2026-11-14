@@ -25,6 +25,7 @@ import { AgentRollout } from './AgentRollout';
 import { MaintenanceBadge, MaintenanceOverride } from './Maintenance';
 import { useSubmissionKey } from './use-submission-key';
 import { namespaceBackendInfo } from '@/namespaces/provider-copy';
+import { EncryptionBanners } from './Encryption';
 
 export interface ClusterContext {
   cluster: Cluster;
@@ -187,6 +188,7 @@ export function ClusterDetailLayout() {
         }
       />
       {q.isError ? <Callout tone="warn" title="Cached status — latest refresh failed"><ErrorBlock error={q.error} retry={() => q.refetch()} /></Callout> : null}
+      <EncryptionBanners key={`${namespace}/${name}`} context={{ cluster, provider, namespace, name, base, can }} />
       <AgentRollout key={`${namespace}/${name}`} context={{ cluster, provider, namespace, name, base, can }} />
       {cluster.status.phase === 'Error' || cluster.status.phase === 'Degraded' ? (
         <Callout tone={cluster.status.phase === 'Error' ? 'danger' : 'warn'} title={cluster.status.phase}>

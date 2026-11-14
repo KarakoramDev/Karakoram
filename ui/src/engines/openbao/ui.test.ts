@@ -26,7 +26,7 @@ engines.openbao = openbaoUI;
 const resources: Schemas['Resources'] = { cpuMode: 'SHARED', minCpu: 1, maxCpu: 2, minRam: 1, maxRam: 2, minDisk: 5, maxDisk: 20 };
 const spec: Schemas['ClusterSpec'] = { provider: 'openbao', version: '2.7.1', topology: { type: 'cluster' }, components: { engine: { replicas: 3, resources } }, tls: { mode: 'requireTLS', ca: 'selfSigned' }, engineOptions: { unseal: { shares: 5, threshold: 3 }, seal: { type: 'shamir' }, storage: { type: 'raft' }, logLevel: 'info' } };
 const topology: Schemas['ProviderTopology'] = { type: 'cluster', displayName: 'Cluster', defaults: spec, componentSchemas: {}, limits: { engine: { allowedReplicas: [1, 3, 5] } } };
-const provider: Schemas['Provider'] = { name: 'openbao', displayName: 'OpenBao', topologies: [topology], versions: [{ version: '2.7.1', major: '2', status: 'supported', default: true }], backupTypes: [], capabilities: ['monitoring', 'tls', 'publicExposure'], presets: [], upgradePaths: [] };
+const provider: Schemas['Provider'] = { name: 'openbao', displayName: 'OpenBao', topologies: [topology], versions: [{ version: '2.7.1', major: '2', status: 'supported', default: true, encryption: false }], backupTypes: [], capabilities: ['monitoring', 'tls', 'publicExposure'], presets: [], upgradePaths: [] };
 const member = (name: string, role: Schemas['Member']['role'], state: string, health = true): Schemas['Member'] => ({ name, role, state, set: 'openbao', health, version: '2.7.1' });
 const cluster: Schemas['Cluster'] = {
   namespace: 'default', name: 'bao', generation: 1, createdAt: '', updatedAt: '', spec,

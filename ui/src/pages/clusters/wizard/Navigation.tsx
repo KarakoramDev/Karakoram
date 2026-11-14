@@ -12,12 +12,13 @@ interface Props {
   setStep: Dispatch<SetStateAction<StepId>>;
   touchStep: (step: StepId) => void;
   pending: boolean;
+  createDisabled?: boolean;
   onCancel: () => void;
   onSubmit: (button: HTMLButtonElement) => void;
 }
 
 /** Keep a multi-click gesture on the step where it began, including Review. */
-export function WizardNavigation({ step, steps = STEPS, validation, setStep, touchStep, pending, onCancel, onSubmit }: Props) {
+export function WizardNavigation({ step, steps = STEPS, validation, setStep, touchStep, pending, createDisabled = false, onCancel, onSubmit }: Props) {
   const index = steps.findIndex((item) => item.id === step);
   return (
     <div className="wizard-foot">
@@ -30,7 +31,7 @@ export function WizardNavigation({ step, steps = STEPS, validation, setStep, tou
         }
       }}>{index === 0 ? 'Cancel' : 'Back'}</Button>
       {step === 'review' ? (
-        <Button variant="primary" onClick={(event) => { if (event.detail <= 1) onSubmit(event.currentTarget); }} loading={pending}>
+        <Button variant="primary" disabled={createDisabled} onClick={(event) => { if (event.detail <= 1) onSubmit(event.currentTarget); }} loading={pending}>
           Create cluster
         </Button>
       ) : (

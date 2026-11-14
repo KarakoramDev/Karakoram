@@ -26,8 +26,8 @@ test('default provider selects psmdb explicitly rather than catalog order', () =
 });
 
 test('new-cluster version choices exclude deprecated migration sources', () => {
-  const old: Schemas['Provider']['versions'][number] = { version: '4.3.5', major: '4.3', status: 'deprecated', default: false };
-  const current: Schemas['Provider']['versions'][number] = { version: '4.3.6', major: '4.3', status: 'supported', default: true };
+  const old: Schemas['Provider']['versions'][number] = { version: '4.3.5', major: '4.3', status: 'deprecated', default: false, encryption: false };
+  const current: Schemas['Provider']['versions'][number] = { version: '4.3.6', major: '4.3', status: 'supported', default: true, encryption: false };
   for (const provider of ['rabbitmq', 'psmdb', 'mysql', 'pxc']) {
     assert.equal(versionSelectable(provider, old), false, provider);
     assert.equal(versionSelectable(provider, current), true, provider);

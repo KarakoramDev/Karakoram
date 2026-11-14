@@ -16,6 +16,8 @@ export const keys = {
   backends: ['backends'] as const,
   backupStorages: ['backup-storages'] as const,
   backupStorageList: (namespace: string | undefined) => ['backup-storages', namespace ?? ''] as const,
+  kmsProviders: ['kms-providers'] as const,
+  kmsProviderList: (namespace: string | undefined) => ['kms-providers', namespace ?? ''] as const,
   orphanedVolumes: ['orphaned-volumes'] as const,
   orphanedVolumeList: (namespace: string | undefined) => ['orphaned-volumes', namespace ?? ''] as const,
   namespaces: ['namespaces'] as const,

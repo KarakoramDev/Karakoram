@@ -25,6 +25,7 @@ const { engines } = await import('../index.ts');
 const { engineRules } = await import('../../pages/clusters/wizard/engine.ts');
 const { normalizeWizardSpec, submitWizard, firstInvalidStep } = await import('../../pages/clusters/wizard/state.ts');
 const { validateWizard } = await import('../../pages/clusters/wizard/validation.ts');
+const { cleanSpec } = await import('../../pages/clusters/ClusterWizard.tsx');
 const { resourceMinimums, resourceErrors } = await import('../../pages/clusters/wizard/resources.ts');
 const { totalFootprint } = await import('../../pages/clusters/wizard/review.ts');
 const { OverviewTab } = await import('../../pages/clusters/detail/OverviewTab.tsx');
@@ -42,7 +43,7 @@ const spec: Schemas['ClusterSpec'] = {
   tls: { mode: 'requireTLS', ca: 'selfSigned' }, exposure: { public: false, ipType: 'IPV6', allowlist: [] },
 };
 const topology: Schemas['ProviderTopology'] = { type: 'dedicatedMasters', displayName: 'Dedicated masters', defaults: spec, componentSchemas: {}, limits: {} };
-const provider: Schemas['Provider'] = { name: 'elasticsearch', displayName: 'Elasticsearch', topologies: [topology], versions: [{ version: spec.version, major: '9', status: 'supported', default: true }], presets: [], upgradePaths: [], backupTypes: ['snapshot'], capabilities: ['backups', 'restores', 'tls', 'monitoring'], operations: ['backup', 'delete-backup'] };
+const provider: Schemas['Provider'] = { name: 'elasticsearch', displayName: 'Elasticsearch', topologies: [topology], versions: [{ version: spec.version, major: '9', status: 'supported', default: true, encryption: false }], presets: [], upgradePaths: [], backupTypes: ['snapshot'], capabilities: ['backups', 'restores', 'tls', 'monitoring'], operations: ['backup', 'delete-backup'] };
 const connection: Schemas['ConnectionSummary'] = { hosts: ['search:9200'], uri: 'https://search:9200', endpoints: [{ name: 'elasticsearch', url: 'https://search:9200', public: false }, { name: 'kibana', url: 'https://dashboards.example', public: true }] };
 const cluster: Schemas['Cluster'] = { name: 'search', namespace: 'default', generation: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', spec, status: { phase: 'Ready', observedGeneration: 1, members: [], conditions: [], connection } };
 
@@ -106,7 +107,7 @@ test('clone disabled stack options normalize into a valid request and Create emi
     return Response.json(cluster, { status: 201 });
   } });
   const pending: Promise<unknown>[] = [];
-  const create = () => { pending.push(client.POST('/clusters', { body: { name: 'newsearch', spec: clone } })); };
+  const create = () => { pending.push(client.POST('/clusters', { body: { name: 'newsearch', spec: cleanSpec(clone, 'default', false) } })); };
   const onInvalid = () => { assert.fail('Valid clone must not select a blocking step'); };
   submitWizard(validation, lock, onInvalid, create);
   submitWizard(validation, lock, onInvalid, create);

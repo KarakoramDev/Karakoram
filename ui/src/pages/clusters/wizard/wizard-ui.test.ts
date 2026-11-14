@@ -24,7 +24,7 @@ const spec: Schemas['ClusterSpec'] = {
   components: { engine: { replicas: 3, resources: { cpuMode: 'SHARED', minCpu: 1, maxCpu: 1, minRam: 1, maxRam: 1, minDisk: 5, maxDisk: 5 } } },
 };
 const provider: Schemas['Provider'] = {
-  name: 'rabbitmq', displayName: 'RabbitMQ', versions: [{ version: '4.3.6', major: '4.3', default: true, status: 'supported' }],
+  name: 'rabbitmq', displayName: 'RabbitMQ', versions: [{ version: '4.3.6', major: '4.3', default: true, status: 'supported', encryption: false }],
   upgradePaths: [], topologies: [], presets: [], backupTypes: ['definitions'], capabilities: ['backups'], operations: ['backup'],
 };
 

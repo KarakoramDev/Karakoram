@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, unwrap, type Schemas } from '@/api/client';
 import { keys } from '@/api/keys';
 import { idempotencyHeaders, useIdempotencyKey } from '@/api/idempotency';
-import { useBackends, useBackupStorages, useCluster, useClusters, useNamespaceOptions, useNamespaces, useProviders, type ClusterSpec, type Provider } from '@/api/hooks';
+import { useBackends, useBackupStorages, useCluster, useClusters, useKMSProviders, useNamespaceOptions, useNamespaces, useProviders, type ClusterSpec, type Provider } from '@/api/hooks';
 import { useAuth } from '@/auth/session';
 import { DEFAULT_NAMESPACE, clusterObject } from '@/auth/permissions';
 import { useNamespace } from '@/namespaces/useNamespace';
@@ -38,6 +38,8 @@ import { useLocalRequest } from './use-local-request';
 import { resourceRows as temporalResourceRows } from '@/engines/temporal/spec';
 import { plannedPlacementCopy } from './detail/ops-state';
 import { BillingNote, clusterNameHint, namespaceBackend, namespaceBackendInfo, namespaceHint } from '@/namespaces/provider-copy';
+import { EncryptionSection } from './wizard/EncryptionSection';
+import { DATA_LOSS_WARNING, EMPTY_ENCRYPTION, clearUnsupportedEncryption, encryptionDraftFromSource, encryptionErrors, encryptionIntentChanged, encryptionSummary, encryptionSupported, wireEncryption, type EncryptionDraft } from './encryption';
 
 type Topology = Schemas['ProviderTopology'];
 
@@ -86,6 +88,7 @@ export function ClusterWizardPage() {
   const [allAddressesConfirmed, setAllAddressesConfirmed] = useState(false);
   // Write-only request fields (e.g. OpenBao unseal shares for a deleted source); never part of the spec or any cache.
   const [restoreExtras, setRestoreExtras] = useState<RestoreExtras>({});
+  const [encryption, setEncryption] = useState<EncryptionDraft>(EMPTY_ENCRYPTION);
   const submissionLocked = useRef(false);
   const submitted = useRef(false);
   const idempotency = useIdempotencyKey();
@@ -96,8 +99,13 @@ export function ClusterWizardPage() {
 
   const storages = useBackupStorages(targetNamespace || DEFAULT_NAMESPACE);
   const clusters = useClusters(targetNamespace || DEFAULT_NAMESPACE);
-
+  const kmsProviders = useKMSProviders(targetNamespace || DEFAULT_NAMESPACE);
   const provider = useMemo(() => providers.data?.items.find((p) => p.name === spec?.provider) ?? defaultProvider(providers.data?.items ?? []), [providers.data, spec?.provider]);
+  const encryptionAvailable = Boolean(spec && encryptionSupported(provider?.versions.find((version) => version.version === spec.version)));
+  useEffect(() => {
+    setEncryption((draft) => clearUnsupportedEncryption(draft, encryptionAvailable));
+  }, [encryptionAvailable]);
+
   const topology = useMemo(() => provider?.topologies.find((t) => t.type === spec?.topology.type), [provider, spec?.topology.type]);
 
   // A clone request arrives as ?from=<cluster>[&sourceNamespace=<ns>]&backup=<name> or &pitrTime=<iso>.
@@ -124,6 +132,7 @@ export function ClusterWizardPage() {
         seeded.components = structuredClone(src.spec.components);
         seeded.engineOptions = src.spec.engineOptions ? structuredClone(src.spec.engineOptions) : undefined;
         seeded.tls = src.spec.tls ? { mode: src.spec.tls.mode, ca: 'selfSigned' } : seeded.tls;
+        setEncryption(encryptionDraftFromSource(src.spec.encryption));
       }
     }
     setSpec(normalizeWizardSpec(seeded));
@@ -136,8 +145,12 @@ export function ClusterWizardPage() {
     const result = validateWizard(name, targetNamespace, spec, existingNames, provider, allAddressesConfirmed);
     if (spec.dataSource?.pitrTime) result.backups.push(...(pitrSource.error ? [errorMessage(pitrSource.error)] : validatePitrPoint(spec.dataSource.pitrTime, pitrSource.data ?? null)));
     if (spec.dataSource) result.backups.push(...(engines[spec.provider]?.validateRestore?.(restoreExtras) ?? []));
+    if (encryptionAvailable) {
+      result.access.push(...encryptionErrors(encryption, kmsProviders.data?.items.map((p) => p.name) ?? []));
+      if (encryption.mode === 'automatic' && kmsProviders.data?.items.find((p) => p.name === encryption.kms)?.credentialConfigured === false) result.access.push('Encryption: automatic mode requires a stored KMS credential.');
+    }
     return result;
-  }, [name, targetNamespace, spec, existingNames, provider, allAddressesConfirmed, pitrSource.data, pitrSource.error, restoreExtras]);
+  }, [name, targetNamespace, spec, existingNames, provider, allAddressesConfirmed, pitrSource.data, pitrSource.error, restoreExtras, encryptionAvailable, encryption, kmsProviders.data]);
 
   const create = useLocalRequest({
     request: (body: Schemas['CreateClusterRequest']) => unwrap(api.POST('/clusters', { params: { query: { namespace: targetNamespace } }, headers: idempotencyHeaders(idempotency.key), body })),
@@ -148,7 +161,7 @@ export function ClusterWizardPage() {
       navigate(clusterPath(c.namespace || targetNamespace, c.name));
     },
     onError: () => { setStep('review'); },
-    onSettled: () => { submissionLocked.current = false; setRestoreExtras({}); },
+    onSettled: () => { submissionLocked.current = false; setRestoreExtras({}); setEncryption((draft) => ({ ...draft, credential: '' })); },
   });
 
   if (!auth.can('clusters', 'create')) {
@@ -230,7 +243,7 @@ export function ClusterWizardPage() {
     }, () => {
       submitted.current = true;
       button.disabled = true;
-      const body: Schemas['CreateClusterRequest'] = { name, spec: cleanSpec(spec, targetNamespace, allAddressesConfirmed), ...(spec.dataSource ? restoreExtras : {}) };
+      const body: Schemas['CreateClusterRequest'] = { name, spec: { ...cleanSpec(spec, targetNamespace, allAddressesConfirmed), encryption: encryptionAvailable ? wireEncryption(encryption) : undefined }, ...(spec.dataSource ? restoreExtras : {}) };
       void create.run(body);
     });
   };
@@ -277,6 +290,8 @@ export function ClusterWizardPage() {
             <dd>{spec.backup?.storage ? `${spec.backup.storage}${spec.backup.pitr?.enabled ? ' + PITR' : ''}` : 'none'}</dd>
             <dt>Exposure</dt>
             <dd>{exposureSummary(spec)}</dd>
+            <dt>Encryption</dt>
+            <dd>{encryptionAvailable ? encryptionSummary(encryption) : 'off'}</dd>
           </dl>
         </aside>
 
@@ -291,6 +306,7 @@ export function ClusterWizardPage() {
                     value={targetNamespace}
                     onChange={(e) => {
                       setTargetNamespace(e.target.value);
+                      setEncryption((draft) => ({ ...draft, kms: '', credential: '', acknowledged: false }));
                       // Storages and name uniqueness are per namespace; drop a stale storage choice.
                       // The data source keeps its own explicit namespace, so a chosen source
                       // cluster never changes meaning here; the Basics callout flags the result.
@@ -329,6 +345,7 @@ export function ClusterWizardPage() {
                       if (t) {
                         editAttempt();
                         setAllAddressesConfirmed(false);
+                        setEncryption(EMPTY_ENCRYPTION);
                         setSpec(normalizeWizardSpec(specFromTopology(p, t, p.versions.find((v) => v.default)?.version ?? p.versions[0]?.version ?? '')));
                       }
                     }}
@@ -561,6 +578,7 @@ export function ClusterWizardPage() {
               <Card title="Transport security">
                 <TLSEditor value={spec.tls ?? { mode: 'requireTLS', ca: 'selfSigned' }} onChange={(tls) => update((s) => ({ ...s, tls }))} />
               </Card>
+              {encryptionAvailable ? <EncryptionSection value={encryption} onChange={(draft) => { if (encryptionIntentChanged(encryption, draft)) editAttempt(); else create.reset(); setEncryption(draft); }} namespace={targetNamespace} providers={kmsProviders.data?.items ?? []} pending={kmsProviders.isPending} error={kmsProviders.error} retry={() => { void kmsProviders.refetch(); }} showErrors={touched.access} /> : null}
               <Card title="Network exposure">
                 <ExposureEditor backend={namespaceBackendInfo(namespaces.data?.items, targetNamespace, backends.data?.items)} label={mongo ? rules.exposureLabel : undefined} value={spec.exposure ?? { public: false, ipType: 'IPV6', allowlist: [] }} onChange={(exposure) => update((s) => ({ ...s, exposure }))} allAddressesConfirmed={allAddressesConfirmed} onAllAddressesConfirmedChange={setAllAddressesConfirmed} {...publicExposureMetadata(engineUI, spec)} />
               </Card>
@@ -602,10 +620,12 @@ export function ClusterWizardPage() {
                     pitr && ['PITR', spec.backup?.pitr?.enabled ? `enabled, ${spec.backup.pitr.oplogSpanMinutes} min slices` : 'disabled'],
                     spec.dataSource && ['Seed from', `${dataSourceLabel(spec.dataSource, targetNamespace)} ${spec.dataSource.backup ? `backup ${spec.dataSource.backup}` : `at ${spec.dataSource.pitrTime}`}`],
                     ['TLS', `${spec.tls?.mode ?? 'requireTLS'} · ${spec.tls?.ca === 'userProvided' ? 'user-provided certificates' : 'managed CA'}`],
+                    ['Encryption at rest', encryptionAvailable ? encryptionSummary(encryption) : 'off'],
                     ...exposureReviewRows(spec),
                     ['Monitoring', spec.monitoring?.enabled === false ? 'disabled' : 'enabled'],
                   ]}
                 />
+                {encryptionAvailable && encryption.mode !== 'off' ? <Callout tone="warn" title="Permanent data-loss risk">{DATA_LOSS_WARNING}</Callout> : null}
                 {spec.provider === 'rabbitmq' && managementIsPublic(spec.engineOptions) ? <p className="small"><a href="https://karakoram.dev/docs/rabbitmq/access-and-tls/#public-access" target="_blank" rel="noreferrer">Review RabbitMQ public management access and its security boundaries</a>.</p> : null}
                 <BillingNote backend={backend} />
                 <Callout tone="info" title="What this configuration means">
@@ -618,6 +638,7 @@ export function ClusterWizardPage() {
           <WizardNavigation
             step={step} steps={steps} validation={validation} setStep={setStep}
             touchStep={(id) => setTouched((t) => ({ ...t, [id]: true }))}
+            createDisabled={encryptionAvailable && encryption.mode !== 'off' && (!encryption.acknowledged || validation.access.some((e) => e.startsWith('Encryption:')))}
             pending={create.isPending}
             onCancel={() => { idempotency.reset(); navigate('/clusters'); }}
             onSubmit={submit}
@@ -652,7 +673,8 @@ function GenericComponents({ spec, topology, resources = false, showErrors = fal
 
 /** Drop empty optional envelopes so the server applies its own defaults. */
 export function cleanSpec(spec: ClusterSpec, targetNamespace: string, allAddressesConfirmed: boolean): Schemas['ClusterInputSpec'] {
-  const out: ClusterSpec = structuredClone(spec);
+  // Encryption is supplied separately from the write-only wizard draft, never a response spec.
+  const out = structuredClone({ ...spec, encryption: undefined });
   if (out.backup) {
     if (!out.backup.storage) delete out.backup.storage;
     if (!out.backup.schedules?.length) delete out.backup.schedules;
