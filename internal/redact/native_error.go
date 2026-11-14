@@ -20,6 +20,7 @@ var nativeIndicators = [...]string{
 	"credentials", "scram-sha-1", "scram-sha-256", "storedkey", "serverkey",
 	"salt", "password", "pwd", "secret", "secretkey", "secret-key",
 	"secretaccesskey", "secret-access-key", "secret_access_key", "token",
+	"ssecustomerkey", "sse-customer-key", "sse_customer_key",
 	"mongodb", "mongodb+srv",
 }
 

@@ -78,6 +78,11 @@ func TestRenderConfig(t *testing.T) {
 			t.Errorf("accepted managed override %s", override)
 		}
 	}
+	// Clusters that set native encryption before v0.5.0 keep it; the provider refuses new uses.
+	c.EngineConfig = "security:\n  enableEncryption: true\n  vault:\n    serverName: vault.example.com\n"
+	if data, err = RenderConfig(c, "/data"); err != nil || !strings.Contains(string(data), "enableEncryption: true") || !strings.Contains(string(data), "serverName: vault.example.com") || !strings.Contains(string(data), "keyFile:") {
+		t.Fatal("grandfathered native encryption not rendered", string(data), err)
+	}
 	c.EngineConfig = ""
 	c.Role = agentapi.RoleConfigServer
 	data, err = RenderConfig(c, "/data")

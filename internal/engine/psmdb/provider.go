@@ -222,6 +222,9 @@ func (p *Provider) Validate(ctx context.Context, old, n *domain.Cluster) error {
 		return err
 	}
 	s := n.Spec
+	if err := p.ValidateEncryption(s); err != nil {
+		return err
+	}
 	if !clusterName.MatchString(n.Name) {
 		return invalid("cluster name must match %s", clusterName)
 	}
@@ -349,8 +352,12 @@ func (p *Provider) Validate(ctx context.Context, old, n *domain.Cluster) error {
 			return invalid("backup storage %q: %v", storage, e)
 		}
 	}
-	if _, err := agentapi.ParseEngineConfig(s.EngineConfig); err != nil {
+	overrides, err := agentapi.ParseEngineConfig(s.EngineConfig)
+	if err != nil {
 		return invalid("%v", err)
+	}
+	if err := validateNativeEncryptionEngineConfig(old, s.EngineConfig, overrides); err != nil {
+		return err
 	}
 	if old != nil {
 		if old.Name != n.Name {
