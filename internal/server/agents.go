@@ -107,6 +107,7 @@ func (d *AgentDialer) Close() {
 // InternalHandler exposes member configuration and heartbeats only to persisted member identities.
 func (s *Server) InternalHandler() http.Handler {
 	mux := http.NewServeMux()
+	s.encryptionRoutes(mux)
 	mux.HandleFunc("GET /internal/agent/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		result := agentConfigError
 		defer func() { agentConfigRequests[result].Add(1) }()

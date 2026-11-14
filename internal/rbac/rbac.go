@@ -61,7 +61,7 @@ func DefaultPolicy() string {
 	for _, r := range names {
 		if operator[r] {
 			fmt.Fprintf(&b, "p, role:operator, %s, *, **, allow\n", r)
-		} else if r == "backup-storages" || r == "providers" || r == "namespaces" {
+		} else if r == "backup-storages" || r == "kms-providers" || r == "providers" || r == "namespaces" {
 			fmt.Fprintf(&b, "p, role:operator, %s, read, **, allow\n", r)
 		}
 		if r != "audit" && r != "cluster-credentials" && r != "cluster-data" && r != "openbao-unseal-keys" && r != "accounts" && r != "api-tokens" && r != "rbac" && r != "settings" {

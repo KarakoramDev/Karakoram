@@ -94,6 +94,15 @@ func (s *Server) mcpAllowed(ctx context.Context, p *auth.Principal, id string) b
 				objects = append(objects, storage.Namespace+"/"+storage.Name)
 			}
 		}
+		if rule.ObjectParam == "kms" || id == "listKMSProviders" {
+			providers, err := s.Store.ListKMSProviders(ctx, "")
+			if err != nil {
+				return false
+			}
+			for _, provider := range providers {
+				objects = append(objects, provider.Namespace+"/"+provider.Name)
+			}
+		}
 	}
 	for _, object := range objects {
 		if s.RBAC.Can(p.Subjects, rule.Resource, rule.Action, object) && mcpRestrictionAllows(p, id, rule, object) {

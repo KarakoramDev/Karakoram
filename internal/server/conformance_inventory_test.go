@@ -132,6 +132,10 @@ func TestEveryGETResponseConforms(t *testing.T) {
 	if err := s.Store.CreateBackupStorage(ctx, &storage); err != nil {
 		t.Fatal(err)
 	}
+	kmsProvider := domain.KMSProvider{Name: "test-kms", Type: "vault", Config: json.RawMessage(`{"address":"https://kms.example.test","key":"test"}`)}
+	if err := s.Store.CreateKMSProvider(ctx, &kmsProvider); err != nil {
+		t.Fatal(err)
+	}
 	backup := domain.Backup{Name: "saved", Cluster: "prod", Storage: "archive", Type: "logical", Trigger: "manual", Phase: domain.PhaseSucceeded}
 	if err := s.Store.CreateBackup(ctx, &backup); err != nil {
 		t.Fatal(err)
@@ -212,6 +216,7 @@ func TestEveryGETResponseConforms(t *testing.T) {
 				s.Registry = weaviateRegistry
 			}
 			url := "/api/v1" + strings.NewReplacer("{account}", "admin", "{token}", apiToken.ID, "{cluster}", "prod", "{backup}", "saved", "{restore}", "restored", "{storage}", "archive", "{operation}", operation.ID, "{provider}", "fake", "{namespace}", "default", "{member}", "prodm0", "{database}", "app", "{username}", "app", "{role}", "custom", "{vhost}", "app", "{user}", "app", "{name}", "app", "{drill}", drill.ID, "{channel}", channel.Name).Replace(path)
+			url = strings.ReplaceAll(url, "{kms}", "test-kms")
 			if strings.Contains(path, "/postgres/") {
 				s.Registry = postgresRegistry
 				if operationID == "listPostgresBindings" {

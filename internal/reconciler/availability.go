@@ -127,6 +127,7 @@ func rebaseOperationAvailability(before domain.ClusterStatus, operation *domain.
 	operation.Version, operation.FCV = current.Version, current.FCV
 	operation.Connection, operation.Backup = current.Connection, current.Backup
 	operation.Placement, operation.DataMcp = current.Placement, current.DataMcp
+	operation.Encryption = current.Encryption
 }
 
 // Unknown condition types are observation-owned: a diagnostic omitted after

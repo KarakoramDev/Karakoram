@@ -52,6 +52,19 @@ func TestRebaseOperationAvailabilityPhaseOwnership(t *testing.T) {
 	}
 }
 
+func TestRebaseOperationAvailabilityKeepsObservedEncryption(t *testing.T) {
+	before := domain.ClusterStatus{Phase: domain.PhaseUpdating, Encryption: &domain.ClusterEncryptionStatus{State: "Locked"}}
+	operation := domain.ClusterStatus{Phase: domain.PhaseRestoring, Encryption: before.Encryption}
+	observed := &domain.ClusterEncryptionStatus{State: "Unlocked"}
+	rebaseOperationAvailability(before, &operation, domain.ClusterStatus{Phase: domain.PhaseReady, Encryption: observed})
+	if operation.Encryption != observed {
+		t.Fatalf("encryption = %+v, want the observation's %+v", operation.Encryption, observed)
+	}
+	if operation.Phase != domain.PhaseRestoring {
+		t.Fatalf("phase = %s, want the provider's lifecycle phase %s", operation.Phase, domain.PhaseRestoring)
+	}
+}
+
 type blockedSyncProvider struct {
 	*fakeProvider
 	started      chan struct{}

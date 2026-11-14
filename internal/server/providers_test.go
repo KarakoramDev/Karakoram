@@ -837,3 +837,45 @@ func TestRabbitMQProviderCatalogConfigurationMetadata(t *testing.T) {
 		t.Fatal("provider-specific metadata leaked to another engine")
 	}
 }
+
+func TestProviderEncryptionCapabilityProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		capable            bool
+		capabilities, want []string
+	}{
+		{name: "unsupported"},
+		{name: "unsupported existing metadata", capabilities: []string{"monitoring"}, want: []string{"monitoring"}},
+		{name: "supported", capable: true, want: []string{"encryption"}},
+		{name: "supported existing metadata", capable: true, capabilities: []string{"monitoring"}, want: []string{"monitoring", "encryption"}},
+		{name: "no duplicate", capable: true, capabilities: []string{"encryption"}, want: []string{"encryption"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := (&fakeProvider{}).Describe()
+			// Spare capacity detects append accidentally mutating provider-owned metadata.
+			backing := make([]string, len(tc.capabilities)+1)
+			copy(backing, tc.capabilities)
+			backing[len(tc.capabilities)] = "unchanged"
+			if tc.capabilities != nil {
+				info.Capabilities = backing[:len(tc.capabilities)]
+			}
+			var provider engine.Provider = &fakeProvider{info: &info}
+			if tc.capable {
+				provider = &encryptionTestProvider{fakeProvider: fakeProvider{info: &info}}
+			}
+			for range 2 {
+				projected := providerAPI(provider)
+				var got []string
+				if projected.Capabilities != nil {
+					got = *projected.Capabilities
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("capabilities=%v, want %v", got, tc.want)
+				}
+			}
+			if !reflect.DeepEqual(info.Capabilities, tc.capabilities) || backing[len(tc.capabilities)] != "unchanged" {
+				t.Fatal("catalog projection mutated provider-owned capabilities")
+			}
+		})
+	}
+}

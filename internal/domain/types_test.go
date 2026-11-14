@@ -61,7 +61,7 @@ func TestAllowsIndependentObservationDefaultsToExclusive(t *testing.T) {
 		OperationRaiseFCV: true,
 		OperationRestore:  false, OperationRotateSystemUser: false, OperationRotateTLS: false,
 		"initial-restore": false, "recover-quorum": false, "reinit-member": false,
-		"rotate-jwt-secret": false, "future-operation": false, "": false,
+		"rotate-jwt-secret": false, "encryption-rotate": false, "future-operation": false, "": false,
 	} {
 		if got := AllowsIndependentObservation(kind); got != want {
 			t.Errorf("AllowsIndependentObservation(%q) = %v, want %v", kind, got, want)

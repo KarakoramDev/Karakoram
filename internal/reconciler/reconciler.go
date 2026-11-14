@@ -112,6 +112,9 @@ func New(opts Options) (*Manager, error) {
 	if opts.Context.Secrets == nil {
 		opts.Context.Secrets = opts.Store
 	}
+	if opts.Context.Encryption == nil {
+		opts.Context.Encryption = opts.Store
+	}
 	if opts.Companion == nil {
 		opts.Companion = &companion.Controller{Registry: opts.Registry}
 	}
@@ -1188,6 +1191,9 @@ func (m *Manager) runOperation(ctx context.Context, p engine.Provider, rc *engin
 		opErr = errors.New(op.Message)
 	} else if preparationStopped {
 		// Preflight owns this attempt, including terminal operator diagnostics.
+	} else if op.Kind == "encryption-rotate" && !failing && !op.CancelRequested && c.Spec.Encryption != nil && c.Spec.Encryption.Mode == "manual" && !engine.HasEncryptionRotationCredential(op.ID) {
+		opResult.Done = true
+		opErr = engine.Invalid(manualRotationCredentialUnavailable)
 	} else if err := m.resolve(callCtx, rc); err != nil {
 		opErr = err
 	} else if failing || op.CancelRequested {
@@ -1216,7 +1222,11 @@ func (m *Manager) runOperation(ctx context.Context, p engine.Provider, rc *engin
 			if independent {
 				releaseObservation(ctx)
 			}
-			opResult, opErr = p.RunOperation(callCtx, rc, op)
+			if op.Kind == "encryption-rotate" {
+				opResult, opErr = m.rotateEncryption(callCtx, p, rc, op)
+			} else {
+				opResult, opErr = p.RunOperation(callCtx, rc, op)
+			}
 		}
 	}
 	providerStatus := c.Status
@@ -1312,6 +1322,9 @@ func (m *Manager) runOperation(ctx context.Context, p engine.Provider, rc *engin
 			if opErr != nil {
 				c.Status.Phase, c.Status.Message = domain.PhaseDegraded, op.Message
 			}
+		}
+		if op.Kind == "encryption-rotate" {
+			setEncryptionRotationStatus(c, op, string(op.Phase), op.Message, rc.Clock.Now())
 		}
 	}
 	// Provisioning needed by an operation is opt-in and follows RunOperation,

@@ -149,6 +149,7 @@ func Run(ctx context.Context, c Config, logger *slog.Logger) error {
 	defer dialer.Close()
 	// Generate provenance once, before either the observer or API starts.
 	rc := engine.Context{Namespace: domain.DefaultNamespace, AgentURL: c.AdvertiseURL, Backend: backend, Secrets: st, Store: st, Events: recorder, Agents: dialer, Artifact: engine.ExecutableArtifact{}, Logger: logger, Clock: engine.RealClock{}, ObservationEpoch: rand.Text()}
+	rc.Encryption = st
 	manager, err := reconciler.New(reconciler.Options{Store: st, Registry: registry, Namespaces: namespaceRegistry, Context: rc, Companion: companionController, AgentPush: push})
 	if err != nil {
 		return err

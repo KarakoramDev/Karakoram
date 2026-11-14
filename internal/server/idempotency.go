@@ -52,6 +52,8 @@ func (s *Server) captureIdempotencyBody(w http.ResponseWriter, r *http.Request) 
 
 func idempotencyCovered(id string) bool {
 	switch id {
+	case "createKMSProvider", "updateKMSProvider", "verifyKMSProvider", "unlockCluster", "rotateClusterEncryption":
+		return true
 	case "createWeaviateUser", "updateWeaviateUser", "rotateWeaviateUserKey", "createWeaviateRole", "updateWeaviateRole":
 		return true
 	case "createNeo4jUser", "setNeo4jUserPassword", "deleteNeo4jUser":
@@ -103,11 +105,24 @@ func canonicalIdempotencyBody(body []byte) ([]byte, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return nil, errors.New("request body must contain exactly one JSON value")
 	}
+	// One-time KMS authorization must not influence any persisted value, even a
+	// keyed request fingerprint. A refreshed credential may authorize a retry
+	// without changing the durable intent of the original request.
+	if object, ok := value.(map[string]any); ok {
+		delete(object, "credential")
+		if spec, ok := object["spec"].(map[string]any); ok {
+			if encrypted, ok := spec["encryption"].(map[string]any); ok {
+				delete(encrypted, "credential")
+			}
+		}
+	}
 	return json.Marshal(value)
 }
 
 func idempotencyNamespaceScoped(id string) bool {
 	switch id {
+	case "createKMSProvider", "updateKMSProvider", "verifyKMSProvider", "unlockCluster", "rotateClusterEncryption":
+		return true
 	case "createWeaviateUser", "updateWeaviateUser", "rotateWeaviateUserKey", "createWeaviateRole", "updateWeaviateRole",
 		"createNeo4jUser", "setNeo4jUserPassword", "deleteNeo4jUser",
 		"createMySQLUser", "rotateMySQLUserPassword", "recoverMySQLQuorum",
@@ -146,10 +161,12 @@ func (s *Server) idempotent(next api.StrictHandlerFunc, id string, ctx context.C
 		}
 	}
 	body, _ := ctx.Value(idempotencyBodyKey{}).([]byte)
+	defer clear(body)
 	canonical, err := canonicalIdempotencyBody(body)
 	if err != nil {
 		return invalidField("body", domain.ReasonInvalid, "body must contain exactly one valid JSON value"), nil
 	}
+	defer clear(canonical)
 	namespace := ""
 	if idempotencyNamespaceScoped(id) {
 		namespace = domain.NormalizedNamespace(r.URL.Query().Get("namespace"))

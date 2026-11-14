@@ -39,6 +39,16 @@ func (s *Server) auditAction(ctx context.Context, name string, in input, result 
 		e.Operation = op.Id
 	}
 	switch name {
+	case "UnlockCluster":
+		e.Reason = "ClusterUnlockRequested"
+	case "RotateClusterEncryption":
+		e.Reason = "EncryptionKeyRotationRequested"
+	case "CreateKMSProvider", "UpdateKMSProvider", "DeleteKMSProvider", "VerifyKMSProvider":
+		e.Namespace = domain.NormalizedNamespace(namespaceFilter(ctx))
+		e.Target = in.Name
+		if name == "CreateKMSProvider" {
+			e.Target = in.Body.(*api.KMSProviderInput).Name
+		}
 	case "RevealOpenBaoUnsealKeys":
 		e.Reason = "OpenBaoUnsealKeysRevealed"
 	case "CreateOpenBaoDatabaseConnection":

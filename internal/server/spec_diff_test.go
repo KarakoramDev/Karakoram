@@ -233,7 +233,7 @@ func TestSpecAuditStoredWriteOnlyValuesMasked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := map[string]string{"tls.certificate": "tls/user.crt", "tls.privateKey": "tls/user.key", "tls.caCertificate": "tls/ca.crt", "tls.caPrivateKey": "tls/ca.key"}
+	keys := map[string]string{"tls.certificate": "tls/user.crt", "tls.privateKey": "tls/user.key", "tls.caCertificate": "tls/ca.crt", "tls.caPrivateKey": "tls/ca.key", "encryption.credential": ""}
 	for _, path := range writeOnlySpecPaths(t) {
 		key, ok := keys[path]
 		if !ok {
@@ -241,6 +241,23 @@ func TestSpecAuditStoredWriteOnlyValuesMasked(t *testing.T) {
 		}
 		for i := range 2 {
 			secret := fmt.Sprintf("confidential-%s-%d", path, i)
+			if path == "encryption.credential" {
+				before, after := c.Spec, c.Spec
+				if i != 0 {
+					before.Encryption = &domain.EncryptionSpec{Mode: "manual", Credential: []byte("old-confidential-value")}
+				}
+				after.Encryption = &domain.EncryptionSpec{Mode: "manual", Credential: []byte(secret)}
+				event := clusterSpecAuditEvent(c.Name, c.Generation, before, after, nil)
+				data, err := json.Marshal(event)
+				if err != nil || strings.Contains(string(data), "confidential") || !strings.Contains(string(event.Details), `"path":"encryption.credential"`) {
+					t.Fatal("one-time credential leaked or audit transition missing")
+				}
+				// Unlike TLS material, a manual credential must never be stored.
+				if err := s.Store.AppendEvent(t.Context(), &event); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
 			audit := &store.SpecUpdateAudit{Build: func(before, after domain.ClusterSpec, generation int64, secrets []store.SpecSecretChange) domain.Event {
 				return clusterSpecAuditEvent("prod", generation, before, after, secrets)
 			}}

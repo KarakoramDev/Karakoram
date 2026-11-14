@@ -17,6 +17,14 @@ import (
 func TestEveryOperationHasImplementedHandler(t *testing.T) {
 	s, token := namespaceTestServer(t)
 	routes := []struct{ name, method, path, body string }{
+		{"CreateKMSProvider", "POST", "/api/v1/kms-providers", `{"name":"test-kms","type":"encryption-test","config":{}}`},
+		{"GetKMSProvider", "GET", "/api/v1/kms-providers/test-kms", ""},
+		{"ListKMSProviders", "GET", "/api/v1/kms-providers", ""},
+		{"UpdateKMSProvider", "PUT", "/api/v1/kms-providers/test-kms", `{"config":{},"description":"updated"}`},
+		{"VerifyKMSProvider", "POST", "/api/v1/kms-providers/test-kms/verify", `{"credential":"one-time-input"}`},
+		{"DeleteKMSProvider", "DELETE", "/api/v1/kms-providers/test-kms", ""},
+		{"UnlockCluster", "POST", "/api/v1/clusters/prod/unlock", `{"credential":"one-time-input"}`},
+		{"RotateClusterEncryption", "POST", "/api/v1/clusters/prod/encryption/rotate", `{}`},
 		{"DryRunCreateCluster", "POST", "/api/v1/dry-run/clusters", `{"name":"preview","spec":{"provider":"psmdb"}}`},
 		{"DryRunReplaceCluster", "PUT", "/api/v1/dry-run/clusters/prod", `{"spec":{"provider":"psmdb"}}`},
 		{"DryRunPatchCluster", "PATCH", "/api/v1/dry-run/clusters/prod", `{"spec":{"version":"8.0"}}`},

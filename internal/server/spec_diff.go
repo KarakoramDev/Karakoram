@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -35,7 +36,8 @@ type specDetails struct {
 var sensitiveSpecPaths = map[string]bool{
 	"tls.certificate": true, "tls.privateKey": true,
 	"tls.caCertificate": true, "tls.caPrivateKey": true,
-	"engineConfig": true,
+	"engineConfig":          true,
+	"encryption.credential": true,
 }
 
 var sensitivePathNormalizer = strings.NewReplacer("_", "", "-", "", " ", "", ".", "", "[", "", "]", "", "/", "")
@@ -327,6 +329,26 @@ func clusterSpecAuditEvent(name string, generation int64, before, after domain.C
 	_ = json.Unmarshal(newJSON, &a)
 	details := specDetails{Changes: make([]specChange, 0)}
 	diffSpecValues("", b, a, &details.Changes)
+	// One-time KMS credentials are excluded from spec JSON and must never be
+	// persisted, including by the audit. Record only their presence transition.
+	var beforeCredential, afterCredential []byte
+	if before.Encryption != nil {
+		beforeCredential = before.Encryption.Credential
+	}
+	if after.Encryption != nil {
+		afterCredential = after.Encryption.Credential
+	}
+	if !bytes.Equal(beforeCredential, afterCredential) {
+		var old, next any
+		if len(beforeCredential) != 0 {
+			old = true
+		}
+		if len(afterCredential) != 0 {
+			next = true
+		}
+		old, next = maskedValue(old, next)
+		details.Changes = append(details.Changes, specChange{Path: "encryption.credential", Before: old, After: next, Sensitive: true})
+	}
 	paths := map[string]string{"tls/user.crt": "tls.certificate", "tls/user.key": "tls.privateKey", "tls/ca.crt": "tls.caCertificate", "tls/ca.key": "tls.caPrivateKey"}
 	for _, secret := range secrets {
 		path := paths[secret.Key]

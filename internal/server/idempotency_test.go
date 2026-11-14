@@ -21,6 +21,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/api"
 	"github.com/KarakoramDev/Karakoram/internal/apispec"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
+	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/secrets"
 	"github.com/KarakoramDev/Karakoram/internal/store"
 )
@@ -287,13 +288,14 @@ func TestIdempotencyContractCoverage(t *testing.T) {
 		"createOpenBaoDatabaseConnection",
 		"createNeo4jUser", "deleteNeo4jUser", "setNeo4jUserPassword",
 		"createWeaviateUser", "updateWeaviateUser", "rotateWeaviateUserKey", "createWeaviateRole", "updateWeaviateRole",
+		"createKMSProvider", "updateKMSProvider", "verifyKMSProvider", "unlockCluster", "rotateClusterEncryption",
 	} {
 		if !covered[id] {
 			t.Errorf("keyed UI operation %s is not covered", id)
 		}
 	}
-	if len(covered) != 72 {
-		t.Fatalf("covered operations = %d, want 72", len(covered))
+	if len(covered) != 77 {
+		t.Fatalf("covered operations = %d, want 77", len(covered))
 	}
 }
 
@@ -685,6 +687,82 @@ func TestIdempotencyCanonicalBody(t *testing.T) {
 	for _, body := range []string{`{} {}`, `{} garbage`} {
 		if _, err := canonicalIdempotencyBody([]byte(body)); err == nil {
 			t.Fatal("malformed body accepted")
+		}
+	}
+}
+
+func TestEncryptionCredentialExcludedFromIdempotencyFingerprint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "idempotency.db")
+	s, _, admin := testServerWithDatabase(t, path)
+	s.Registry, _ = engine.NewRegistry(&encryptionTestProvider{})
+	createTestKMS(t, s, "", "")
+	firstBody := `{"name":"encrypted","spec":{"provider":"fake","encryption":{"mode":"manual","kms":"test-kms","acknowledgeDataLoss":true,"credential":"first-one-time-credential"}}}`
+	secondBody := strings.Replace(firstBody, "first-one-time-credential", "second-one-time-credential", 1)
+	firstCanonical, err := canonicalIdempotencyBody([]byte(firstBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCanonical, err := canonicalIdempotencyBody([]byte(secondBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(firstCanonical, secondCanonical) || bytes.Contains(firstCanonical, []byte("credential")) {
+		t.Fatal("KMS credential influenced canonical body")
+	}
+	first := idempotentCall(s, "POST", "/api/v1/clusters", firstBody, admin, "encryption-create")
+	second := idempotentCall(s, "POST", "/api/v1/clusters", secondBody, admin, "encryption-create")
+	assertReplay(t, first, second, 201)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(t.Context(), "SELECT * FROM idempotency_requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for rows.Next() {
+		count++
+		values := make([]any, len(columns))
+		destinations := make([]any, len(columns))
+		for i := range values {
+			destinations[i] = &values[i]
+		}
+		if err := rows.Scan(destinations...); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range values {
+			var text string
+			switch v := v.(type) {
+			case string:
+				text = v
+			case []byte:
+				text = string(v)
+			}
+			if strings.Contains(text, "first-one-time-credential") || strings.Contains(text, "second-one-time-credential") {
+				t.Fatalf("KMS credential persisted in %s", columns[i])
+			}
+			if columns[i] == "body_hash" && text != s.Store.IdempotencyBodyHash(firstCanonical) {
+				t.Fatal("stored hash did not use credential-free canonical intent")
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("expected one durable idempotency record", count)
+	}
+	for _, body := range []string{`{"credential":"first","config":{}}`, `{"credential":"second","config":{}}`} {
+		canonical, err := canonicalIdempotencyBody([]byte(body))
+		if err != nil || string(canonical) != `{"config":{}}` {
+			t.Fatal("top-level KMS credential retained", err)
 		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/datamcp/nativees"
 	"github.com/KarakoramDev/Karakoram/internal/datamcp/nativermq"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
+	"github.com/KarakoramDev/Karakoram/internal/encryption"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 )
 
@@ -46,7 +47,26 @@ func (s *Server) initDataMcp() error {
 }
 
 // Close releases cached data MCP sessions and transports after HTTP shutdown.
-func (s *Server) Close() error { return s.dataMcp.Close() }
+func (s *Server) Close() error {
+	if s.encryptionState != nil {
+		s.encryptionState.Lock()
+		s.closed = true
+		if s.cleanupTimer != nil {
+			s.cleanupTimer.Stop()
+			s.cleanupTimer = nil
+		}
+		clear(s.sessions)
+		clear(s.polls)
+		for key, delegations := range s.pending {
+			for _, delegation := range delegations {
+				encryption.Zero(delegation.Handle)
+			}
+			delete(s.pending, key)
+		}
+		s.encryptionState.Unlock()
+	}
+	return s.dataMcp.Close()
+}
 
 func (s *Server) authenticateDataMcp(r *http.Request) (datamcp.Caller, error) {
 	if r.Header.Get("Authorization") == "" || r.Header.Get("Cookie") != "" {

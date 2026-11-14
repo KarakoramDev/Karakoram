@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/KarakoramDev/Karakoram/internal/api"
+	"github.com/KarakoramDev/Karakoram/internal/auth"
 	"github.com/KarakoramDev/Karakoram/internal/datamcp/companion"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
@@ -384,6 +385,10 @@ func (s *Server) cluster(ctx context.Context, name string, in input) response {
 		}
 		next := *c
 		next.Spec = specDomain(spec)
+		if !sameEncryption(c.Spec.Encryption, next.Spec.Encryption) {
+			return invalidField("spec.encryption", domain.ReasonInvalid, "spec.encryption is immutable; create a new cluster for encryption changes")
+		}
+		next.Spec.Encryption = c.Spec.Encryption
 		if failure := validateDrillPolicy(&next); failure != nil {
 			return *failure
 		}
@@ -426,7 +431,7 @@ func (s *Server) cluster(ctx context.Context, name string, in input) response {
 				return s.failure(err)
 			}
 		}
-		if err = s.validateStorages(ctx, &next); err != nil {
+		if err = s.validateStorages(ctx, &next, c); err != nil {
 			return s.failure(err)
 		}
 		values, err := tlsValues(spec.Tls)
@@ -682,7 +687,8 @@ func (s *Server) cluster(ctx context.Context, name string, in input) response {
 		if !accepted {
 			return invalidField("type", domain.ReasonUnsupported, "type is not supported by "+p.Describe().DisplayName+"; supported backup types: "+strings.Join(supported, ", "))
 		}
-		if _, err = s.Store.GetBackupStorage(ctx, c.Namespace, b.Storage); err != nil {
+		_, err = s.Store.GetBackupStorage(ctx, c.Namespace, b.Storage)
+		if err != nil {
 			return s.failure(err)
 		}
 		if validator, yes := p.(interface {
@@ -809,6 +815,9 @@ func (s *Server) cluster(ctx context.Context, name string, in input) response {
 			if p.Name() == "rabbitmq" && (backup.Type != "definitions" || backup.Phase != domain.PhaseSucceeded || backup.Location == "") {
 				return s.failure(engine.Invalid("restore source is not a successful RabbitMQ definitions backup"))
 			}
+		}
+		if failure := s.encryptionRestoreAdmission(ctx, c, sourceRef, resolvedBackup); failure != nil {
+			return *failure
 		}
 		restoreValues, restoreFailure := s.openbaoRestoreValues(ctx, c.Spec.Provider, sourceRef, resolvedBackup, b.Name, b.OpenbaoUnsealShares)
 		if restoreFailure != nil {
@@ -1124,7 +1133,7 @@ func (s *Server) restorePermission(ctx context.Context, targetNamespace string, 
 	return nil
 }
 
-func (s *Server) validateStorages(ctx context.Context, c *domain.Cluster) error {
+func (s *Server) validateStorages(ctx context.Context, c *domain.Cluster, previous *domain.Cluster) error {
 	p, err := s.Registry.Get(c.Spec.Provider)
 	if err != nil {
 		return err
@@ -1173,6 +1182,9 @@ func (s *Server) crossNamespaceRestoreEvents(ctx context.Context, target, source
 // createCluster is the shared, validated admission path for HTTP and owned drills.
 // Internal callers supply ownership; ownership is never accepted from HTTP input.
 func (s *Server) createCluster(ctx context.Context, b *api.CreateClusterRequest, managed *domain.ManagedBy, dryRun bool) response {
+	if b.Spec.Encryption != nil && auth.IsMCPTraffic(ctx) {
+		return fail(403, "forbidden", "encrypted clusters must be created by a human through the API, CLI or UI")
+	}
 	namespace := domain.NormalizedNamespace(namespaceFilter(ctx))
 	if err := domain.ValidateClusterName(b.Name); err != nil {
 		return fail(400, "invalid_request", err.Error())
@@ -1272,8 +1284,13 @@ func (s *Server) createCluster(ctx context.Context, b *api.CreateClusterRequest,
 	if failure := s.validateBackendCapabilities(ctx, p, &c, nil); failure != nil {
 		return *failure
 	}
-	if err = s.validateStorages(ctx, &c); err != nil {
+	if err = s.validateStorages(ctx, &c, nil); err != nil {
 		return s.failure(err)
+	}
+	var encryptionFailure *response
+	ctx, encryptionFailure = s.encryptionAdmission(ctx, p, &c, dryRun)
+	if encryptionFailure != nil {
+		return *encryptionFailure
 	}
 	values, err := tlsValues(b.Spec.Tls)
 	if err != nil {

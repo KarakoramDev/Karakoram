@@ -69,6 +69,21 @@ func TestGenerateDeterministicAndCompilable(t *testing.T) {
 	}
 }
 
+func TestEncryptionVocabulary(t *testing.T) {
+	for _, tc := range []struct{ resource, action, object string }{
+		{"kms-providers", "read", "kms"},
+		{"kms-providers", "create", "kms"},
+		{"kms-providers", "update", "kms"},
+		{"kms-providers", "delete", "kms"},
+		{"clusters", "unlock", "cluster"},
+	} {
+		spec := "openapi: 3.0.3\npaths:\n  /objects/{" + tc.object + "}:\n    post:\n      operationId: testEncryption\n      x-karakoram-rbac: {resource: " + tc.resource + ", action: " + tc.action + ", object: " + tc.object + "}\n"
+		if _, err := generate([]byte(spec)); err != nil {
+			t.Errorf("%s:%s: %v", tc.resource, tc.action, err)
+		}
+	}
+}
+
 func TestDataMcpVocabulary(t *testing.T) {
 	for _, action := range []string{"read", "write"} {
 		source := strings.Replace(validSpec, "resource: cluster-credentials, action: read", "resource: cluster-data, action: "+action, 1)

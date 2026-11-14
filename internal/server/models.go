@@ -9,6 +9,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/redact"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,6 +112,12 @@ func specDomain(a api.ClusterInputSpec) domain.ClusterSpec {
 	s := domain.ClusterSpec{Provider: a.Provider, Version: value(a.Version), EngineConfig: value(a.EngineConfig)}
 	s.DataMcp = dataMcpDomain(a.DataMcp)
 	s.Maintenance = maintenanceDomain(a.Maintenance)
+	if a.Encryption != nil {
+		s.Encryption = &domain.EncryptionSpec{Mode: string(a.Encryption.Mode), KMS: a.Encryption.Kms, AcknowledgeDataLoss: bool(a.Encryption.AcknowledgeDataLoss)}
+		if a.Encryption.Credential != nil {
+			s.Encryption.Credential = []byte(*a.Encryption.Credential)
+		}
+	}
 	if a.Topology != nil {
 		s.Topology = domain.Topology{Type: string(value(a.Topology.Type)), Shards: value(a.Topology.Shards)}
 	}
@@ -204,6 +211,10 @@ func specAPI(s domain.ClusterSpec) api.ClusterSpec {
 	a.RetryEpoch = ptr(s.RetryEpoch)
 	a.DataMcp = dataMcpAPI(s.DataMcp)
 	a.Maintenance = maintenanceAPI(s.Maintenance)
+	if s.Encryption != nil {
+		e := s.Encryption
+		a.Encryption = &api.ClusterEncryption{Mode: api.ClusterEncryptionMode(e.Mode), Kms: e.KMS, AcknowledgeDataLoss: e.AcknowledgeDataLoss, Uid: optionalString(e.UID), AcknowledgedBy: optionalString(e.AcknowledgedBy), AcknowledgedAt: e.AcknowledgedAt}
+	}
 	if s.Exposure.IPType != "" {
 		a.Exposure.IpType = ptr(api.ExposureIpType(s.Exposure.IPType))
 	}
@@ -271,6 +282,10 @@ func (s *Server) memberAPI(cluster domain.ClusterRef, m domain.MemberStatus) api
 	usage := s.Monitoring.MemberUsage(cluster, m.Name)
 	a := api.Member{Name: m.Name, Set: m.Set, Role: memberRole(m), State: m.State, Health: m.Health, Version: &m.Version, LagSeconds: ptr(float32(m.LagSeconds)), Optime: &m.Optime, Uptime: &m.Uptime, RamUsageBytes: usage.RAMBytes, DiskUsageBytes: usage.DiskBytes, DiskTotalBytes: usage.DiskTotalBytes, PlacementGroup: &m.PlacementGroup, Agent: &api.AgentStatus{Connected: m.Agent.Healthy, ConfigVersion: &m.Agent.ConfigVersion, LastSeenAt: &m.Agent.LastSeen}}
 	a.Agent.Message = optionalString(redact.Diagnostic(m.Agent.Message))
+	if m.Agent.Encryption != "" {
+		a.Agent.Encryption = ptr(api.AgentStatusEncryption(m.Agent.Encryption))
+		a.Agent.EncryptionReason = optionalString(m.Agent.EncryptionReason)
+	}
 	a.ComponentVersion = optionalString(m.ComponentVersion)
 	a.Group = m.Group
 	a.Agent.Version = optionalString(m.Agent.Version)
@@ -365,6 +380,15 @@ func (s *Server) statusAPI(cluster domain.ClusterRef, status domain.ClusterStatu
 	status.Message = redact.Diagnostic(status.Message)
 	status = s.freshStatus(status)
 	a := api.ClusterStatus{Phase: api.ClusterStatusPhase(status.Phase), Message: optionalString(status.Message), ObservedGeneration: status.ObservedGeneration, Version: optionalString(status.Version), Fcv: optionalString(status.FCV), Connection: ptr(connectionAPI(status.Connection)), Placement: ptr(placementAPI(status.Placement)), Conditions: []api.Condition{}, Members: []api.Member{}}
+	if e := status.Encryption; e != nil {
+		a.Encryption = &api.ClusterEncryptionStatus{Mode: api.ClusterEncryptionStatusMode(e.Mode), Kms: e.KMS, State: api.ClusterEncryptionStatusState(e.State), LockedMembers: ptr(nonNil(e.LockedMembers)), Keys: []api.ClusterEncryptionKey{}}
+		for _, key := range e.Keys {
+			a.Encryption.Keys = append(a.Encryption.Keys, api.ClusterEncryptionKey{Id: key.ID, Kcv: key.KCV, Imported: key.Imported, Active: key.Active, KmsKey: api.KMSKeyIdentity{Name: key.KMSKey.Name, Version: key.KMSKey.Version, MinDecryptVersion: ptr(key.KMSKey.MinDecryptVersion), Rotatable: key.KMSKey.Rotatable}})
+		}
+		if rotation := e.LastRotation; rotation != nil {
+			a.Encryption.LastRotation = &api.ClusterEncryptionRotation{OperationId: rotation.OperationID, Phase: rotation.Phase, At: rotation.At, Message: optionalString(rotation.Message)}
+		}
+	}
 	if d := status.DataMcp; d != nil {
 		a.DataMcp = &api.DataMcpStatus{Phase: api.DataMcpStatusPhase(d.Phase), Upstream: optionalString(d.Upstream), UpstreamVersion: optionalString(d.UpstreamVersion), Message: optionalString(d.Message)}
 		if d.Kind != "" {
@@ -547,8 +571,25 @@ func roleAPI(r domain.DatabaseRole) api.DatabaseRole {
 	}
 	return a
 }
+
+// encryptionAvailable reports whether at least one catalogue version of the
+// provider supports encryption at rest.
+func encryptionAvailable(p engine.Provider, versions []domain.VersionInfo) bool {
+	support, ok := p.(engine.EncryptionVersionSupport)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(versions, func(v domain.VersionInfo) bool { return support.SupportsEncryption(v.Version) })
+}
+
 func providerAPI(p engine.Provider) api.Provider {
 	d := p.Describe()
+	if encryptionAvailable(p, d.Versions) && !slices.Contains(d.Capabilities, "encryption") {
+		capabilities := make([]string, len(d.Capabilities)+1)
+		copy(capabilities, d.Capabilities)
+		capabilities[len(d.Capabilities)] = "encryption"
+		d.Capabilities = capabilities
+	}
 	a := api.Provider{Name: d.Name, DisplayName: d.DisplayName, Versions: []api.ProviderVersion{}, UpgradePaths: []api.UpgradePath{}, Topologies: []api.ProviderTopology{}, Presets: []api.Preset{}, BackupTypes: []api.ProviderBackupTypes{}}
 	if d.Capabilities != nil {
 		a.Capabilities = &d.Capabilities
@@ -566,7 +607,11 @@ func providerAPI(p engine.Provider) api.Provider {
 		a.EngineConfig = &d.EngineConfig
 	}
 	for _, v := range d.Versions {
-		a.Versions = append(a.Versions, api.ProviderVersion{Version: v.Version, Major: v.Major, Default: v.Default, Status: api.ProviderVersionStatus(v.Status), PbmVersion: ptr(v.PBMVersion)})
+		encrypted := false
+		if support, ok := p.(engine.EncryptionVersionSupport); ok {
+			encrypted = support.SupportsEncryption(v.Version)
+		}
+		a.Versions = append(a.Versions, api.ProviderVersion{Version: v.Version, Major: v.Major, Default: v.Default, Encryption: ptr(encrypted), Status: api.ProviderVersionStatus(v.Status), PbmVersion: ptr(v.PBMVersion)})
 	}
 	for _, u := range d.UpgradePaths {
 		a.UpgradePaths = append(a.UpgradePaths, api.UpgradePath{From: u.From, To: u.To, RequiresFCV: ptr(u.RequiresFCV), RequiresBackup: ptr(u.RequiresBackup)})

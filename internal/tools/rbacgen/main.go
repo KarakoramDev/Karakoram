@@ -21,8 +21,8 @@ import (
 const licenseHeader = "// SPDX-License-Identifier: Apache-2.0\n// Copyright 2026 The Karakoram Authors\n\n"
 
 var methods = map[string]bool{"get": true, "put": true, "post": true, "delete": true, "patch": true, "head": true, "options": true, "trace": true}
-var resources = map[string]bool{"audit": true, "namespaces": true, "clusters": true, "cluster-credentials": true, "cluster-data": true, "openbao-unseal-keys": true, "database-users": true, "backups": true, "restores": true, "backup-storages": true, "operations": true, "events": true, "monitoring": true, "accounts": true, "api-tokens": true, "rbac": true, "settings": true, "providers": true}
-var actions = map[string]bool{"create": true, "read": true, "write": true, "reveal": true, "update": true, "delete": true, "*": true}
+var resources = map[string]bool{"audit": true, "namespaces": true, "clusters": true, "cluster-credentials": true, "cluster-data": true, "openbao-unseal-keys": true, "database-users": true, "backups": true, "restores": true, "backup-storages": true, "kms-providers": true, "operations": true, "events": true, "monitoring": true, "accounts": true, "api-tokens": true, "rbac": true, "settings": true, "providers": true}
+var actions = map[string]bool{"create": true, "read": true, "write": true, "reveal": true, "update": true, "delete": true, "unlock": true, "*": true}
 var operationIDPattern = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
 
 type rule struct {
@@ -132,14 +132,14 @@ func generate(input []byte) ([]byte, error) {
 				}
 				switch entry.Object {
 				case "*":
-				case "cluster", "namespace", "storage":
+				case "cluster", "namespace", "storage", "kms":
 					if !strings.Contains(path, "{"+entry.Object+"}") {
 						return nil, fmt.Errorf("%s: object must be bound to the %s path parameter", operation.ID, entry.Object)
 					}
 				default:
-					return nil, fmt.Errorf("%s: object must be *, cluster, namespace or storage", operation.ID)
+					return nil, fmt.Errorf("%s: object must be *, cluster, namespace, storage or kms", operation.ID)
 				}
-				for _, parameter := range []string{"cluster", "namespace", "storage"} {
+				for _, parameter := range []string{"cluster", "namespace", "storage", "kms"} {
 					if strings.Contains(path, "{"+parameter+"}") && entry.Object != parameter {
 						return nil, fmt.Errorf("%s: %s-scoped operation must use object: %s", operation.ID, parameter, parameter)
 					}
@@ -154,7 +154,7 @@ func generate(input []byte) ([]byte, error) {
 				}
 				switch extra.Object {
 				case "*":
-				case "cluster", "namespace", "storage":
+				case "cluster", "namespace", "storage", "kms":
 					if extra.Object != entry.Object || !strings.Contains(path, "{"+extra.Object+"}") {
 						return nil, fmt.Errorf("%s: additional RBAC object must match its bound operation object", operation.ID)
 					}

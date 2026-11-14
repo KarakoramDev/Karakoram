@@ -74,6 +74,7 @@ type Server struct {
 	dataMcp          *datamcp.Gateway
 	postgresBindings *pgbinding.Manager
 	*configPullState
+	*encryptionState
 }
 
 // New assembles HTTP handlers over initialized dependencies.
@@ -96,7 +97,10 @@ func New(o Options) (*Server, error) {
 	if o.Namespaces == nil {
 		o.Namespaces = engine.StaticNamespaces{DefaultBackend: o.Context.Backend, DefaultAgentURL: o.Context.AgentURL}
 	}
-	s := &Server{Options: o, namespaces: o.Namespaces, postgresBindings: o.Bindings, configPullState: &configPullState{}}
+	if o.Context.Encryption == nil {
+		o.Context.Encryption = o.Store
+	}
+	s := &Server{Options: o, namespaces: o.Namespaces, postgresBindings: o.Bindings, configPullState: &configPullState{}, encryptionState: newEncryptionState()}
 	if s.postgresBindings == nil {
 		s.postgresBindings = pgbinding.New(s.bindingOptions())
 	}
@@ -193,6 +197,8 @@ func (s *Server) failure(err error) response {
 		return failDetails(409, "conflict", resErr.Message, details)
 	}
 	switch {
+	case errors.Is(err, store.ErrKMSProviderReferenced):
+		return fail(http.StatusConflict, "conflict", "KMS provider is referenced by a cluster or retained encryption keyring; its configuration cannot change or be deleted")
 	case errors.Is(err, engine.ErrUnavailable):
 		return fail(503, "unavailable", "Database, agent or relay is temporarily unavailable; retry the request after connectivity recovers")
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, engine.ErrNotFound):
@@ -276,7 +282,7 @@ func selfService(id string) bool {
 }
 func collection(id string) bool {
 	switch id {
-	case "listClusters", "listOrphanedVolumes", "listOperations", "listEvents", "streamEvents", "getPrometheusMetrics", "getOperation", "cancelOperation", "listBackupStorages", "listNamespaces":
+	case "listClusters", "listOrphanedVolumes", "listOperations", "listEvents", "streamEvents", "getPrometheusMetrics", "getOperation", "cancelOperation", "listBackupStorages", "listKMSProviders", "listNamespaces":
 		return true
 	}
 	return false
@@ -356,6 +362,8 @@ func (s *Server) middleware(next api.StrictHandlerFunc, name string) api.StrictH
 					obj = r.PathValue("namespace")
 				case "storage":
 					obj = namespace + "/" + r.PathValue("storage")
+				case "kms":
+					obj = namespace + "/" + r.PathValue("kms")
 				}
 				if id == "createCluster" {
 					if q, yes := v.(api.CreateClusterRequestObject); yes && q.Body != nil {
@@ -369,6 +377,11 @@ func (s *Server) middleware(next api.StrictHandlerFunc, name string) api.StrictH
 				}
 				if id == "createBackupStorage" {
 					if q, yes := v.(api.CreateBackupStorageRequestObject); yes && q.Body != nil {
+						obj = namespace + "/" + q.Body.Name
+					}
+				}
+				if id == "createKMSProvider" {
+					if q, yes := v.(api.CreateKMSProviderRequestObject); yes && q.Body != nil {
 						obj = namespace + "/" + q.Body.Name
 					}
 				}
@@ -402,6 +415,8 @@ func (s *Server) middleware(next api.StrictHandlerFunc, name string) api.StrictH
 				obj = r.PathValue("namespace")
 			case "storage":
 				obj = domain.NormalizedNamespace(r.URL.Query().Get("namespace")) + "/" + r.PathValue("storage")
+			case "kms":
+				obj = domain.NormalizedNamespace(r.URL.Query().Get("namespace")) + "/" + r.PathValue("kms")
 			}
 			if !exists || extra.Public || !s.allowed(ctx, extra.Resource, extra.Action, obj) {
 				return fail(403, "forbidden", "Additional operation permission denied"), nil
@@ -729,6 +744,10 @@ func (s *Server) dispatch(ctx context.Context, name string, in input) response {
 		}
 	}
 	switch name {
+	case "ListKMSProviders", "CreateKMSProvider", "GetKMSProvider", "UpdateKMSProvider", "DeleteKMSProvider", "VerifyKMSProvider":
+		return s.kmsProvider(ctx, name, in)
+	case "UnlockCluster", "RotateClusterEncryption":
+		return s.clusterEncryption(ctx, name, in)
 	case "ListOAuthGrants", "DeleteOAuthGrant":
 		return s.oauthGrants(ctx, name, in)
 	case "CreateBackupDrill", "ListBackupDrills", "GetBackupDrill":

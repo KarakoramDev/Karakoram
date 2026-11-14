@@ -45,6 +45,8 @@ tags:
     description: In-place restores; new-cluster restores use cluster dataSource.
   - name: BackupStorages
     description: S3-compatible backup destinations and credential-safe verification.
+  - name: KMSProviders
+    description: Namespaced external key management providers; credentials are write-only.
   - name: Operations
     description: Durable asynchronous operation tracking.
   - name: Events
@@ -2167,6 +2169,10 @@ paths:
           $ref: '#/components/responses/UnprocessableEntity'
         '500':
           $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /dry-run/clusters/{cluster}:
     parameters:
       - $ref: '#/components/parameters/ClusterPath'
@@ -2432,6 +2438,10 @@ paths:
                 $ref: '#/components/schemas/Cluster'
         '500':
           $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       description: Also authorize clusters create against the submitted namespace/name. Returns desired state immediately; status tracks asynchronous reconciliation. Cloning requires backups/read on the source namespace/cluster; cross-namespace cloning additionally requires backups/export on that source object, checked by the handler rather than route metadata. After engine defaults and validation, specs requiring capabilities absent from the namespace backend return 400 invalid_request. Public IP family admission may query fresh backend project information; a definitively unavailable family is rejected, while unknown availability does not reject the request.
       parameters:
         - $ref: '#/components/parameters/CSRF'
@@ -9065,6 +9075,420 @@ paths:
                 $ref: '#/components/schemas/Restore'
         '500':
           $ref: '#/components/responses/InternalError'
+  /kms-providers:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceQuery'
+    get:
+      operationId: listKMSProviders
+      tags: [KMSProviders]
+      summary: List KMS providers without credentials
+      description: Returns permission-filtered, paginated public KMS configuration; use kms_provider_get with a returned name. Limit defaults to 100, accepts 1–500, and nextCursor continues the list.
+      x-karakoram-rbac:
+        resource: kms-providers
+        action: read
+        object: '*'
+      x-karakoram-agent:
+        tool: kms_provider_list
+        risk: read
+        confirm: none
+        secret: false
+        async: none
+        idempotent: true
+        untrusted: true
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KMSProviderList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createKMSProvider
+      tags: [KMSProviders]
+      summary: Create a KMS provider
+      description: Registers a namespaced KMS provider. Credentials are write-only and never returned.
+      x-karakoram-rbac:
+        resource: kms-providers
+        action: create
+        object: '*'
+      x-karakoram-agent:
+        exposed: false
+        reason: KMS credential input and encrypted-data access require a human (ADR 0071); never exposed through MCP.
+        risk: destructive
+        confirm: confirm
+        secret: false
+        async: none
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KMSProviderInput'
+      responses:
+        '201':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KMSProvider'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /kms-providers/{kms}:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceQuery'
+      - name: kms
+        in: path
+        required: true
+        description: KMS provider name in the selected namespace.
+        schema: {type: string, minLength: 1, maxLength: 128}
+    get:
+      operationId: getKMSProvider
+      tags: [KMSProviders]
+      summary: Read KMS provider configuration
+      description: Returns public configuration, credential-configured status and latest verified key identity, never credentials. Resolve the name with kms_provider_list in the selected namespace; missing providers return 404.
+      x-karakoram-rbac:
+        resource: kms-providers
+        action: read
+        object: kms
+      x-karakoram-agent:
+        tool: kms_provider_get
+        risk: read
+        confirm: none
+        secret: false
+        async: none
+        idempotent: true
+        untrusted: true
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KMSProvider'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: updateKMSProvider
+      tags: [KMSProviders]
+      summary: Update a KMS provider
+      description: Omitted credentials retain the stored credential. Configuration changes are refused while referenced by a cluster or retained keyring.
+      x-karakoram-rbac:
+        resource: kms-providers
+        action: update
+        object: kms
+      x-karakoram-agent:
+        exposed: false
+        reason: KMS credential input and encrypted-data access require a human (ADR 0071); never exposed through MCP.
+        risk: destructive
+        confirm: confirm
+        secret: false
+        async: none
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KMSProviderUpdate'
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KMSProvider'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteKMSProvider
+      tags: [KMSProviders]
+      summary: Delete an unused KMS provider
+      description: Returns 409 while any cluster or retained keyring references this provider.
+      x-karakoram-rbac:
+        resource: kms-providers
+        action: delete
+        object: kms
+      x-karakoram-agent:
+        exposed: false
+        reason: KMS credential input and encrypted-data access require a human (ADR 0071); never exposed through MCP.
+        risk: destructive
+        confirm: confirm
+        secret: false
+        async: none
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204':
+          description: Successful response.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /kms-providers/{kms}/verify:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceQuery'
+      - name: kms
+        in: path
+        required: true
+        description: KMS provider name in the selected namespace.
+        schema: {type: string, minLength: 1, maxLength: 128}
+    post:
+      operationId: verifyKMSProvider
+      tags: [KMSProviders]
+      summary: Verify KMS access
+      description: Uses the supplied one-time credential or stored credential to check access and record the public key identity.
+      x-karakoram-rbac:
+        resource: kms-providers
+        action: update
+        object: kms
+      x-karakoram-agent:
+        exposed: false
+        reason: KMS credential input and encrypted-data access require a human (ADR 0071); never exposed through MCP.
+        risk: write
+        confirm: none
+        secret: false
+        async: none
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KMSProviderVerifyRequest'
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KMSProviderVerifyResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /clusters/{cluster}/unlock:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceQuery'
+      - $ref: '#/components/parameters/ClusterPath'
+    post:
+      operationId: unlockCluster
+      tags: [ClusterActions]
+      summary: Unlock encrypted cluster members
+      description: Losing the KMS key or access to the KMS makes all data of the cluster, including every backup, permanently unrecoverable. The credential is used once to mint short-lived member delegations and is never persisted.
+      x-karakoram-rbac:
+        resource: clusters
+        action: unlock
+        object: cluster
+      x-karakoram-agent:
+        exposed: false
+        reason: KMS credential input and encrypted-data access require a human (ADR 0071); never exposed through MCP.
+        risk: destructive
+        confirm: confirm
+        secret: false
+        async: none
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterUnlockRequest'
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterUnlockResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /clusters/{cluster}/encryption/rotate:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceQuery'
+      - $ref: '#/components/parameters/ClusterPath'
+    post:
+      operationId: rotateClusterEncryption
+      tags: [ClusterActions]
+      summary: Rotate cluster encryption keys
+      description: Rewraps cluster keyring entries under the newest KMS key version and rotates engine keys where supported. Manual mode requires a one-time credential.
+      x-karakoram-rbac:
+        resource: clusters
+        action: update
+        object: cluster
+      x-karakoram-agent:
+        exposed: false
+        reason: KMS credential input and encrypted-data access require a human (ADR 0071); never exposed through MCP.
+        risk: destructive
+        confirm: confirm
+        secret: false
+        async: operation
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterEncryptionRotateRequest'
+      responses:
+        '202':
+          description: Successful response.
+          headers:
+            Karakoram-Operation-Id:
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /backup-storages:
     parameters:
       - $ref: '#/components/parameters/NamespaceQuery'
@@ -9772,7 +10196,7 @@ paths:
           description: Exact resource category. Explicit filters without the required audit/read or events/read permission return 403; unfiltered queries silently omit unauthorized events.
           schema:
             type: string
-            enum: ["", accounts, api-tokens, auth, backup-storages, backups, cluster-credentials, cluster-data, clusters, database-users, namespaces, operations, orphaned-volumes, rabbitmq-operator-policies, rabbitmq-permissions, rabbitmq-policies, rabbitmq-topic-permissions, rabbitmq-users, rabbitmq-vhosts, rbac, restores, settings, weaviate-users, weaviate-roles]
+            enum: ["", accounts, api-tokens, auth, backup-storages, backups, cluster-credentials, cluster-data, clusters, database-users, kms-providers, namespaces, operations, orphaned-volumes, rabbitmq-operator-policies, rabbitmq-permissions, rabbitmq-policies, rabbitmq-topic-permissions, rabbitmq-users, rabbitmq-vhosts, rbac, restores, settings, weaviate-users, weaviate-roles]
   /events/stream:
     parameters:
       - $ref: '#/components/parameters/NamespaceQuery'
@@ -9869,7 +10293,7 @@ paths:
           description: Exact resource category. Explicit filters without the required audit/read or events/read permission return 403; unfiltered queries silently omit unauthorized events.
           schema:
             type: string
-            enum: ["", accounts, api-tokens, auth, backup-storages, backups, cluster-credentials, cluster-data, clusters, database-users, namespaces, operations, orphaned-volumes, rabbitmq-operator-policies, rabbitmq-permissions, rabbitmq-policies, rabbitmq-topic-permissions, rabbitmq-users, rabbitmq-vhosts, rbac, restores, settings, weaviate-users, weaviate-roles]
+            enum: ["", accounts, api-tokens, auth, backup-storages, backups, cluster-credentials, cluster-data, clusters, database-users, kms-providers, namespaces, operations, orphaned-volumes, rabbitmq-operator-policies, rabbitmq-permissions, rabbitmq-policies, rabbitmq-topic-permissions, rabbitmq-users, rabbitmq-vhosts, rbac, restores, settings, weaviate-users, weaviate-roles]
         - name: cursor
           in: query
           schema:
@@ -11158,7 +11582,7 @@ components:
       name: namespace
       in: query
       required: false
-      description: Namespace of the requested object; defaults to default for single-object routes and creation. On collection routes (/clusters, /operations, /events, /events/stream, /orphaned-volumes, /backup-storages and root /metrics), absence includes all authorized namespaces and a value filters to that namespace. A nonexistent explicit namespace returns 404 not_found with resource namespace and its name only when the authenticated caller has a permission in that namespace. Otherwise collections remain empty and object requests retain their normal 403 response without revealing existence. Public and unauthenticated authentication routes do not resolve the parameter.
+      description: Namespace of the requested object; defaults to default for single-object routes and creation. On collection routes (/clusters, /operations, /events, /events/stream, /orphaned-volumes, /backup-storages, /kms-providers and root /metrics), absence includes all authorized namespaces and a value filters to that namespace. A nonexistent explicit namespace returns 404 not_found with resource namespace and its name only when the authenticated caller has a permission in that namespace. Otherwise collections remain empty and object requests retain their normal 403 response without revealing existence. Public and unauthenticated authentication routes do not resolve the parameter.
       schema:
         $ref: '#/components/schemas/NamespaceName'
     NamespacePath:
@@ -11309,6 +11733,15 @@ components:
             $ref: '#/components/schemas/Error'
     Unavailable:
       description: Authentication, namespace runtime or database agent/relay is temporarily unavailable; retry after connectivity recovers.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BadGateway:
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      description: An upstream KMS denied the request or failed a key operation; response does not contain secret material.
       content:
         application/json:
           schema:
@@ -12062,6 +12495,7 @@ components:
           type: string
         action:
           type: string
+          x-enum-varnames: [CanRequestActionCreate, CanRequestActionRead, CanRequestActionReveal, CanRequestActionUpdate, CanRequestActionDelete, CanRequestActionExport, CanRequestActionUnlock, CanRequestActionAsterisk]
           enum:
             - create
             - read
@@ -12069,6 +12503,7 @@ components:
             - update
             - delete
             - export
+            - unlock
             - '*'
         object:
           type: string
@@ -12396,6 +12831,10 @@ components:
           type: string
         default:
           type: boolean
+        encryption:
+          type: boolean
+          readOnly: true
+          description: Whether this version supports encryption at rest.
         status:
           type: string
           enum:
@@ -12409,6 +12848,7 @@ components:
         - major
         - default
         - status
+        - encryption
     UpgradePath:
       type: object
       additionalProperties: false
@@ -12887,6 +13327,8 @@ components:
       type: object
       additionalProperties: false
       properties:
+        encryption:
+          $ref: '#/components/schemas/ClusterEncryption'
         maintenance:
           $ref: '#/components/schemas/MaintenancePolicy'
         retryEpoch:
@@ -12956,6 +13398,11 @@ components:
       type: object
       additionalProperties: false
       properties:
+        encryption:
+          type: string
+          enum: [Locked, Unlocking, Unlocked, KMSUnreachable, KeyMismatch, Unknown]
+          x-enum-varnames: [AgentStatusEncryptionLocked, AgentStatusEncryptionUnlocking, AgentStatusEncryptionUnlocked, AgentStatusEncryptionKMSUnreachable, AgentStatusEncryptionKeyMismatch, AgentStatusEncryptionUnknown]
+        encryptionReason: {type: string}
         connected:
           type: boolean
         configVersion:
@@ -13255,6 +13702,8 @@ components:
       type: object
       additionalProperties: false
       properties:
+        encryption:
+          $ref: '#/components/schemas/ClusterEncryptionStatus'
         agents:
           $ref: '#/components/schemas/AgentRolloutStatus'
         maintenance:
@@ -14710,6 +15159,182 @@ components:
       required:
         - accessKeyId
         - secretAccessKey
+    KMSKeyIdentity:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        version: {type: integer}
+        minDecryptVersion: {type: integer}
+        rotatable: {type: boolean}
+      required: [name, version, rotatable]
+    KMSProvider:
+      type: object
+      additionalProperties: false
+      properties:
+        namespace:
+          allOf:
+            - $ref: '#/components/schemas/NamespaceName'
+          readOnly: true
+        name: {type: string}
+        type:
+          type: string
+          pattern: '^[a-z][a-z0-9-]{0,31}$'
+          description: Registered KMS plugin type, e.g. vault.
+        config: {type: object, additionalProperties: true}
+        description: {type: string}
+        credentialConfigured: {type: boolean, readOnly: true}
+        key:
+          allOf:
+            - $ref: '#/components/schemas/KMSKeyIdentity'
+          readOnly: true
+        verifiedAt: {type: string, format: date-time}
+        verifyError: {type: string}
+        usedBy:
+          type: array
+          readOnly: true
+          items: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+      required: [namespace, name, type, config, credentialConfigured, usedBy, createdAt, updatedAt]
+    KMSProviderList:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KMSProvider'
+        nextCursor: {type: string}
+      required: [items]
+    KMSProviderInput:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 2, maxLength: 63, pattern: '^[a-z][a-z0-9-]{1,62}$'}
+        type:
+          type: string
+          pattern: '^[a-z][a-z0-9-]{0,31}$'
+          description: Registered KMS plugin type, e.g. vault.
+        config: {type: object, additionalProperties: true}
+        description: {type: string}
+        credential: {type: string, writeOnly: true}
+      required: [name, type, config]
+    KMSProviderUpdate:
+      type: object
+      additionalProperties: false
+      description: Replaces public configuration. Omitted credential retains the existing encrypted credential. The type cannot change; delete and recreate an unreferenced provider.
+      properties:
+        config: {type: object, additionalProperties: true}
+        description: {type: string}
+        credential: {type: string, writeOnly: true}
+      required: [config]
+    KMSProviderVerifyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        credential: {type: string, writeOnly: true}
+    KMSProviderVerifyResult:
+      type: object
+      additionalProperties: false
+      properties:
+        verified: {type: boolean}
+        checkedAt: {type: string, format: date-time}
+        message: {type: string}
+        key:
+          $ref: '#/components/schemas/KMSKeyIdentity'
+      required: [verified, checkedAt, message]
+    ClusterEncryptionInput:
+      type: object
+      additionalProperties: false
+      description: Immutable create-time encryption setting. Losing the KMS key or access to the KMS makes all data of the cluster, including every backup, permanently unrecoverable.
+      properties:
+        mode:
+          type: string
+          enum: [automatic, manual]
+          x-enum-varnames: [ClusterEncryptionInputModeAutomatic, ClusterEncryptionInputModeManual]
+        kms: {type: string, minLength: 1}
+        acknowledgeDataLoss: {type: boolean, enum: [true]}
+        credential: {type: string, writeOnly: true}
+      required: [mode, kms, acknowledgeDataLoss]
+    ClusterEncryption:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [automatic, manual]
+          x-enum-varnames: [ClusterEncryptionModeAutomatic, ClusterEncryptionModeManual]
+        kms: {type: string}
+        acknowledgeDataLoss: {type: boolean}
+        uid: {type: string, readOnly: true}
+        acknowledgedBy: {type: string, readOnly: true}
+        acknowledgedAt: {type: string, format: date-time, readOnly: true}
+      required: [mode, kms, acknowledgeDataLoss, uid, acknowledgedBy, acknowledgedAt]
+    ClusterEncryptionStatus:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [automatic, manual]
+          x-enum-varnames: [ClusterEncryptionStatusModeAutomatic, ClusterEncryptionStatusModeManual]
+        kms: {type: string}
+        state:
+          type: string
+          enum: [Unlocked, Locked, PartiallyLocked, KMSUnreachable, Unknown]
+          x-enum-varnames: [ClusterEncryptionStatusStateUnlocked, ClusterEncryptionStatusStateLocked, ClusterEncryptionStatusStatePartiallyLocked, ClusterEncryptionStatusStateKMSUnreachable, ClusterEncryptionStatusStateUnknown]
+        lockedMembers:
+          type: array
+          items: {type: string}
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClusterEncryptionKey'
+        lastRotation:
+          $ref: '#/components/schemas/ClusterEncryptionRotation'
+      required: [mode, kms, state, keys]
+    ClusterEncryptionKey:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        kmsKey:
+          $ref: '#/components/schemas/KMSKeyIdentity'
+        kcv: {type: string}
+        imported: {type: boolean}
+        active: {type: boolean}
+      required: [id, kmsKey, kcv, imported, active]
+    ClusterEncryptionRotation:
+      type: object
+      additionalProperties: false
+      properties:
+        operationId: {type: string}
+        phase: {type: string}
+        at: {type: string, format: date-time}
+        message: {type: string}
+      required: [operationId, phase, at]
+    ClusterUnlockRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        credential: {type: string, minLength: 1, writeOnly: true}
+        ttlSeconds: {type: integer, minimum: 60, maximum: 3600, default: 600}
+      required: [credential]
+    ClusterUnlockResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        members:
+          type: array
+          items: {type: string}
+        expiresAt: {type: string, format: date-time}
+      required: [members, expiresAt]
+    ClusterEncryptionRotateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        credential: {type: string, writeOnly: true}
     BackupStorage:
       type: object
       additionalProperties: false
@@ -14909,6 +15534,7 @@ components:
           description: Current durable execution checkpoint or convergence phase.
         type:
           type: string
+          x-enum-varnames: [OperationTypeBackup, OperationTypeDeleteBackup, OperationTypeRestore, OperationTypeRaiseFcv, OperationTypeRestart, OperationTypeRebalance, OperationTypeReplaceMember, OperationTypeRotateSystemUser, OperationTypeRotateTls, OperationTypeRotateJwtSecret, OperationTypeRecoverQuorum, OperationTypeCreate, OperationTypeUpdate, OperationTypeTls, OperationTypeUpgrade, OperationTypeUpgradeAgents, OperationTypeDelete, OperationTypeResume, OperationTypeEncryptionRotate]
           enum:
             - backup
             - delete-backup
@@ -14928,6 +15554,7 @@ components:
             - upgrade-agents
             - delete
             - resume
+            - encryption-rotate
         phase:
           type: string
           enum:
@@ -15507,6 +16134,8 @@ components:
     ClusterInputSpec:
       type: object
       properties:
+        encryption:
+          $ref: '#/components/schemas/ClusterEncryptionInput'
         maintenance:
           $ref: '#/components/schemas/MaintenancePolicy'
         retryEpoch:
