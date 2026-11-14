@@ -331,6 +331,7 @@ func UnknownObservation(status domain.ClusterStatus, at time.Time, reason string
 	}
 	status.Message = "Availability observation unavailable or stale; inspect member reachability"
 	ObserveAgentVersions(&status, CurrentAgentBuild(), at)
+	refreshEncryption(&status, at)
 	return status
 }
 
@@ -339,6 +340,7 @@ func UnknownObservation(status domain.ClusterStatus, at time.Time, reason string
 func FreshStatus(status domain.ClusterStatus, at time.Time) domain.ClusterStatus {
 	status.Conditions = slices.Clone(status.Conditions)
 	ObserveAgentVersions(&status, CurrentAgentBuild(), at)
+	refreshEncryption(&status, at)
 	active := status.Phase == domain.PhaseReady || status.Phase == domain.PhaseDegraded
 	for _, condition := range status.Conditions {
 		active = active || readinessCondition(condition) && condition.Status == "True"
@@ -365,9 +367,43 @@ type PendingInfrastructureObserver interface {
 // ObserveStatus obtains a bounded fresh snapshot independently of recovery work.
 // Providers must honor context cancellation; read-only probes must never inherit
 // the much longer engine-mutation timeout.
-func ObserveStatus(ctx context.Context, p Provider, rc *Context) (domain.ClusterStatus, error) {
-	var status domain.ClusterStatus
-	var err error
+func ObserveStatus(ctx context.Context, p Provider, rc *Context) (status domain.ClusterStatus, err error) {
+	defer func() {
+		var keys []domain.KeyringEntry
+		if rc.Cluster.Spec.Encryption != nil {
+			if source, ok := p.(interface {
+				DataMembers(*domain.Cluster) []string
+			}); ok {
+				for _, name := range source.DataMembers(rc.Cluster) {
+					found := false
+					for i := range status.Members {
+						member := &status.Members[i]
+						if member.Name == name {
+							found = true
+						}
+						if member.Name == name && (member.Agent.Encryption == "" || !member.Agent.Healthy) {
+							member.Agent.Encryption = "Unknown"
+							member.Agent.EncryptionSession = ""
+							member.Health = false
+						}
+					}
+					if !found {
+						status.Members = append(status.Members, domain.MemberStatus{Name: name, Role: "data", Agent: domain.AgentStatus{Encryption: "Unknown"}})
+					}
+				}
+			}
+			if source, ok := rc.Encryption.(encryptionKeyringSource); ok {
+				var keyErr error
+				keys, keyErr = source.EncryptionKeyring(ctx, rc.Cluster)
+				err = errors.Join(err, keyErr)
+			}
+		}
+		at := time.Now()
+		if rc.Clock != nil {
+			at = rc.Clock.Now()
+		}
+		ObserveEncryption(&status, rc.Cluster, keys, at)
+	}()
 	clock := rc.Clock
 	if clock == nil {
 		clock = RealClock{}

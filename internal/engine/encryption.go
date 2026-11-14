@@ -19,6 +19,11 @@ type EncryptionCapable interface {
 	ValidateEncryption(spec domain.ClusterSpec) error
 }
 
+// EncryptionVersionSupport reports encryption support for a catalog version.
+type EncryptionVersionSupport interface {
+	SupportsEncryption(version string) bool
+}
+
 // EncryptionSource builds the public, non-secret member encryption
 // configuration from the cluster spec, its keyring and the KMS provider.
 // It returns nil, nil for unencrypted clusters.

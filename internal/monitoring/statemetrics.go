@@ -21,6 +21,8 @@ var StateMetrics = []StateMetricDescriptor{
 	{"karakoram_cluster_info", "Cluster identity and current phase; value is one.", "gauge", []string{"namespace", "cluster", "provider", "version", "phase"}},
 	{"karakoram_cluster_ready", "Whether the cluster is ready.", "gauge", []string{"namespace", "cluster"}},
 	{"karakoram_cluster_degraded", "Whether the cluster is degraded.", "gauge", []string{"namespace", "cluster"}},
+	{"karakoram_cluster_encryption_locked_members", "Number of data members reporting locked encryption keys.", "gauge", []string{"namespace", "cluster"}},
+	{"karakoram_cluster_encryption_kms_reachable", "Whether KMS reachability is established for all data members.", "gauge", []string{"namespace", "cluster"}},
 	{"karakoram_cluster_condition", "Current condition identity and status; value is one.", "gauge", []string{"namespace", "cluster", "type", "status", "reason"}},
 	{"karakoram_cluster_members_co_located", "Whether members share an observed placement group; not an anti-affinity guarantee.", "gauge", []string{"namespace", "cluster"}},
 	{"karakoram_member_agent_outdated", "Whether the member agent differs from the target build.", "gauge", []string{"namespace", "cluster", "member"}},

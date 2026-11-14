@@ -89,8 +89,11 @@ func stateValue(t *testing.T, families map[string]*dto.MetricFamily, name string
 }
 
 func TestStateExpositionCompleteVocabulary(t *testing.T) {
-	families := parseState(t, stateFixture())
+	snapshot := stateFixture()
+	snapshot.Clusters[0].Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "manual", KMS: "vault"}
+	families := parseState(t, snapshot)
 	want := strings.Fields(`karakoram_cluster_info karakoram_cluster_ready karakoram_cluster_degraded karakoram_cluster_condition karakoram_cluster_members_co_located karakoram_member_agent_outdated karakoram_backup_last_success_timestamp_seconds karakoram_backup_last_failure_timestamp_seconds karakoram_certificate_expiry_timestamp_seconds karakoram_backup_drill_enabled karakoram_backup_drill_last_failure_timestamp_seconds karakoram_backup_drill_last_success_timestamp_seconds karakoram_backup_drill_last_restore_duration_seconds karakoram_deployment_retries_exhausted karakoram_control_plane_backup_enabled karakoram_control_plane_backup_last_success_timestamp_seconds karakoram_control_plane_backup_last_failure_timestamp_seconds karakoram_notification_deliveries_failed_total`)
+	want = append(want, "karakoram_cluster_encryption_locked_members", "karakoram_cluster_encryption_kms_reachable")
 	got := make([]string, 0, len(families))
 	for name := range families {
 		got = append(got, name)
@@ -206,5 +209,36 @@ func TestStateExpositionPropagatesWriterErrors(t *testing.T) {
 		if err := WriteStatePrometheus(&stateErrorWriter{remaining: remaining}, stateFixture()); !errors.Is(err, io.ErrClosedPipe) {
 			t.Fatalf("remaining=%d err=%v", remaining, err)
 		}
+	}
+}
+
+func TestEncryptionStateExposition(t *testing.T) {
+	for _, reachable := range []bool{true, false} {
+		snapshot := stateFixture()
+		encrypted := snapshot.Clusters[0]
+		encrypted.Cluster.Name = "encrypted"
+		encrypted.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "manual", KMS: "vault"}
+		encrypted.Cluster.Status.Encryption = &domain.ClusterEncryptionStatus{State: "PartiallyLocked", LockedMembers: []string{"m0", "m1"}}
+		if !reachable {
+			encrypted.Cluster.Status.Conditions = append(encrypted.Cluster.Status.Conditions, domain.Condition{Type: "KMSReachable", Status: "False"})
+		}
+		snapshot.Clusters = append(snapshot.Clusters, encrypted)
+		families := parseState(t, snapshot)
+		labels := map[string]string{"namespace": "default", "cluster": "encrypted"}
+		if got := stateValue(t, families, "karakoram_cluster_encryption_locked_members", labels); got != 2 {
+			t.Fatal("locked members", got)
+		}
+		if got := stateValue(t, families, "karakoram_cluster_encryption_kms_reachable", labels); got != boolean(reachable) {
+			t.Fatal("KMS reachable", got)
+		}
+		for _, name := range []string{"karakoram_cluster_encryption_locked_members", "karakoram_cluster_encryption_kms_reachable"} {
+			if len(families[name].Metric) != 1 {
+				t.Fatal("exported unencrypted cluster", name)
+			}
+		}
+	}
+	families := parseState(t, stateFixture())
+	if families["karakoram_cluster_encryption_locked_members"] != nil || families["karakoram_cluster_encryption_kms_reachable"] != nil {
+		t.Fatal("encryption metrics on unencrypted cluster")
 	}
 }

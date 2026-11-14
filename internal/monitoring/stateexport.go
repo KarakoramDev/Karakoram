@@ -76,6 +76,21 @@ func WriteStatePrometheus(w io.Writer, snapshot StateSnapshot) error {
 		emit("karakoram_cluster_info", 1, "provider", c.Spec.Provider, "version", c.Status.Version, "phase", string(c.Status.Phase))
 		emit("karakoram_cluster_ready", boolean(c.Status.Phase == domain.PhaseReady))
 		emit("karakoram_cluster_degraded", boolean(c.Status.Phase == domain.PhaseDegraded || c.Status.Phase == domain.PhaseError))
+		if c.Spec.Encryption != nil {
+			locked := 0
+			reachable := false
+			if c.Status.Encryption != nil {
+				locked = len(c.Status.Encryption.LockedMembers)
+				reachable = c.Status.Encryption.State != "KMSUnreachable" && c.Status.Encryption.State != "Unknown"
+			}
+			for _, condition := range c.Status.Conditions {
+				if condition.Type == "KMSReachable" && condition.Status != "True" {
+					reachable = false
+				}
+			}
+			emit("karakoram_cluster_encryption_locked_members", float64(locked))
+			emit("karakoram_cluster_encryption_kms_reachable", boolean(reachable))
+		}
 		conditions := map[string]bool{}
 		exhausted := len(c.Status.DeploymentFailures) > 0
 		for _, condition := range c.Status.Conditions {
