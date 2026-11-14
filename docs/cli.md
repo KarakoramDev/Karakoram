@@ -73,6 +73,79 @@ This index follows `karactl --help`; key subcommands are illustrative, not an ex
 anchoring full backup when known. JSON/YAML retain the additive `intervals`
 array alongside the unchanged legacy latest-ending `start`/`end` summary.
 
+## Encryption at rest
+
+**WARNING: Losing the KMS key or access to the KMS makes all data of this cluster, including every backup, permanently unrecoverable.**
+
+KMS providers are namespaced (`-n NAMESPACE`). Credentials are write-only:
+use a protected `--credential-file FILE`, `--credential-file -` for stdin,
+or a hidden terminal prompt. There is no plain credential-value flag.
+Without a terminal, explicitly select a file when a credential is required.
+Never put credentials in public configuration or complete cluster request files.
+
+```sh
+karactl kms-providers list -n production
+karactl kms-providers get transit -n production
+karactl kms-providers create transit --type vault --config-file kms.yaml --credential-file -
+karactl kms-providers update transit --config-file kms.yaml --description 'Database keys'
+karactl kms-providers verify transit --credential-file -
+karactl kms-providers delete transit --yes
+karactl clusters create database --provider postgres --encryption-mode automatic --kms transit --acknowledge-data-loss
+karactl clusters create database --provider postgres --encryption-mode manual --kms transit --acknowledge-data-loss --kms-credential-file -
+karactl clusters unlock database --ttl 10m --credential-file -
+karactl clusters encryption rotate database --credential-file - --wait --timeout 30m
+```
+
+`kms-providers list` accepts `--limit` and `--cursor`. Create/update accept
+`--type vault`, `--description`, and either `--config-file FILE` (JSON/YAML
+object; `-` reads stdin) or public configuration flags: `--address`,
+`--transit-mount`, `--key-name`, `--vault-namespace`, `--ca-pem`,
+`--tls-server-name`, `--auth`, `--approle-mount`, `--role-id`. Object keys are
+`address`, `transitMount`, `keyName`, `namespace`, `caPEM`, `tlsServerName`,
+`auth`, `approleMount`, `roleId`. Flag-based `auth` defaults to `token`;
+AppRole uses the credential as its SecretID. Update replaces public
+configuration and retains the stored credential when none is supplied in
+noninteractive use; `--type` must remain `vault`. Configuration and credential
+cannot both use stdin. Verify prints key name/version and uses the stored
+credential when none is supplied in noninteractive use. Delete uses standard
+confirmation (`--yes` for automation); referenced providers cannot be deleted.
+
+Encryption is immutable and supported only for new PostgreSQL 17/18 (including
+Citus), Supabase PostgreSQL 17 and MySQL/PXC 8.4 clusters. PSMDB encryption is not supported in v0.5.0.
+All engines use `clusters create`. Mode requires `--kms` and explicit
+`--acknowledge-data-loss`; interactive confirmation is not a substitute.
+With `-f`, set mode, KMS and `acknowledgeDataLoss: true` in `spec.encryption`;
+the separate `--kms-credential-file` supplies a manual-mode escrow credential.
+The request file and credential cannot both use stdin (`-`). `restores create
+--into-new NAME` defaults to the source's encryption mode and KMS, but requires
+a fresh `--acknowledge-data-loss`; `--encryption-mode` and `--kms` override the
+defaults (the server still requires the source KMS). Manual clones accept
+`--kms-credential-file` or a hidden terminal prompt. Only create-time input
+fields are copied; the new cluster receives its own identity and acknowledgement.
+Create refuses failed KMS escrow checks and prints key identity/KCV and any
+same-platform warning. Automatic mode uses the sealed stored credential;
+manual mode uses the create credential once without persistence. Agent/container
+restarts leave members **Locked** until human unlock; database-only restarts
+under a running unlocked agent stay unlocked.
+
+Unlock prints members and expiry; `--ttl` accepts duration or whole seconds
+(60–3600; default 600 when omitted). Rotation rewraps keys and rotates
+supported engine keys. Manual mode requires a one-time credential; omit it
+for automatic mode. `--wait` follows the operation without resubmission.
+`clusters get`/`status` show encryption mode, KMS, state, locked members,
+key IDs, KMS name/version, KCV, imported/active flags and last rotation.
+Warnings persist on stderr with `-o json`/`yaml`; stdout remains the API
+response. List status marks Locked clusters.
+
+Encryption protects offline volumes, snapshots, copied data directories and
+backups, not running members, RAM, malicious KMS operators or a compromised
+control plane with automatic-mode credentials. Migration requires logical copy
+into a new encrypted cluster; encrypted restores require the same KMS provider.
+See [encryption at rest](encryption.md) for limitations.
+
+### Command inventory
+
+
 
 | Group/command | Purpose | Key subcommands | Engine applicability |
 | --- | --- | --- | --- |
@@ -81,6 +154,8 @@ array alongside the unchanged legacy latest-ending `start`/`end` summary.
 | `backends` | Registered infrastructure kinds and capabilities | list | All |
 | `backups` | Backup inventory and creation/deletion | create, list, get, delete, pitr-window | All; pitr-window for engine drivers advertising PITR |
 | `backup-drills` | [Disposable restore verification and reports](backup-drills.md) | list, get, run | All; RabbitMQ definitions only |
+| `kms-providers` | Namespaced Vault/OpenBao Transit providers | list, get, create, update, delete, verify | Encryption-capable engines |
+| `clusters unlock` / `clusters encryption` | Human unlock and rotation | unlock, encryption rotate | Encrypted clusters |
 | `clusters` | Cluster lifecycle/observation | create, list, get, status, members, placement, connection, ca, logs, metrics, edit, patch, scale, upgrade, upgrade-agents, restart, reconcile, retry-deployments, replace-member, resume, rotate-tls, delete, wait, balancer, raise-fcv | All; balancer/raise-fcv MongoDB only |
 | `completion` | Generate shell scripts | bash, zsh, fish, powershell | Local |
 | `config` | Save connection contexts | set-context | Local |

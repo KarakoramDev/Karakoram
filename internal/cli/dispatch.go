@@ -20,6 +20,9 @@ func dispatch(ctx context.Context, c, root *client.Client, op string, args []str
 		return nil, err
 	}
 	_ = q
+	if strings.Contains(op, "KMSProvider") || op == "unlockCluster" || op == "rotateClusterEncryption" {
+		return dispatchEncryption(ctx, c, op, args, q, body)
+	}
 	switch op {
 	case "dryRunCreateCluster":
 		var p client.DryRunCreateClusterParams

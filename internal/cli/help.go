@@ -6,6 +6,8 @@ package cli
 import "strings"
 
 var commandGroupDescriptions = map[string]string{
+	"kms-providers":                "Manage namespaced Vault and OpenBao Transit key providers",
+	"clusters encryption":          "Manage cluster encryption key rotation",
 	"openbao":                      "Manage OpenBao unseal material and opt-in database credentials",
 	"openbao unseal-keys":          "Explicitly reveal OpenBao unseal or recovery material for offline storage",
 	"openbao database-connections": "Manage OpenBao connections to databases in the same namespace",
@@ -68,6 +70,14 @@ var commandGroupDescriptions = map[string]string{
 }
 
 var commandDescriptions = map[string]string{
+	"kms-providers list":                "List namespaced KMS providers without credentials",
+	"kms-providers get":                 "Show public KMS configuration and verified key identity",
+	"kms-providers create":              "Register a Vault or OpenBao Transit provider",
+	"kms-providers update":              "Replace public KMS configuration and optionally its sealed credential",
+	"kms-providers delete":              "Delete an unreferenced KMS provider after confirmation",
+	"kms-providers verify":              "Verify KMS access and show key identity",
+	"clusters unlock":                   "Unlock members using a one-time credential from file, stdin or hidden prompt",
+	"clusters encryption rotate":        "Rewrap cluster keys and rotate supported engine keys",
 	"postgres rebalance":                "Rebalance shards across distributed PostgreSQL worker groups",
 	"openbao unseal-keys reveal":        "Reveal unseal shares and the initial root token; store the output offline",
 	"temporal client-certificate issue": "Issue a client certificate and securely export its PEM files",

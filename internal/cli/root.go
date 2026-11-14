@@ -196,11 +196,25 @@ func (a *app) request(ctx context.Context, op string, args []string, q map[strin
 	if err != nil {
 		return nil, err
 	}
-	return decodeResponse(resp)
+	result, err := decodeResponse(resp)
+	if err != nil && (strings.Contains(op, "KMSProvider") || op == "unlockCluster" || op == "rotateClusterEncryption" || op == "createCluster") {
+		credential, _ := nested(body, "credential").(string)
+		if credential == "" {
+			credential, _ = nested(body, "spec", "encryption", "credential").(string)
+		}
+		if credential != "" {
+			if failure, ok := err.(*commandError); ok {
+				failure.message = strings.ReplaceAll(failure.message, credential, "[redacted]")
+			} else {
+				err = fmt.Errorf("KMS request failed")
+			}
+		}
+	}
+	return result, err
 }
 
 func (a *app) namespaceQuery(op string, q map[string]any) map[string]any {
-	collection := op == "listClusters" || op == "listBackupStorages" || op == "listOperations" || op == "listEvents" || op == "streamEvents" || op == "listOrphanedVolumes" || op == "getPrometheusMetrics"
+	collection := op == "listKMSProviders" || op == "listClusters" || op == "listBackupStorages" || op == "listOperations" || op == "listEvents" || op == "streamEvents" || op == "listOrphanedVolumes" || op == "getPrometheusMetrics"
 	if collection && !a.namespaceExplicit {
 		return q
 	}

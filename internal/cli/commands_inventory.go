@@ -5,6 +5,14 @@ package cli
 
 // commandSpecs binds the documented command surface to generated operations.
 var commandSpecs = append(append(append(append(append(append([]commandSpec{
+	{"kms-providers list", "listKMSProviders", 0, false, []queryFlag{{"limit", "limit", "int"}, {"cursor", "cursor", "string"}}},
+	{"kms-providers get <kms>", "getKMSProvider", 1, false, nil},
+	{"kms-providers create <kms>", "createKMSProvider", 1, false, nil},
+	{"kms-providers update <kms>", "updateKMSProvider", 1, false, nil},
+	{"kms-providers delete <kms>", "deleteKMSProvider", 1, false, nil},
+	{"kms-providers verify <kms>", "verifyKMSProvider", 1, false, nil},
+	{"clusters unlock <cluster>", "unlockCluster", 1, false, nil},
+	{"clusters encryption rotate <cluster>", "rotateClusterEncryption", 1, false, nil},
 	{"whoami", "getCurrentUser", 0, false, []queryFlag{}},
 	{"backup-drills list <cluster>", "listBackupDrills", 1, false, []queryFlag{{"limit", "limit", "int"}, {"cursor", "cursor", "string"}}},
 	{"backup-drills get <cluster> <drill>", "getBackupDrill", 2, false, nil},

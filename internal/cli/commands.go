@@ -171,6 +171,11 @@ func (a *app) run(cmd *cobra.Command, s commandSpec, args []string) error {
 	if err != nil {
 		return err
 	}
+	if s.operation == "createCluster" {
+		if err := a.applyEncryption(cmd, body); err != nil {
+			return err
+		}
+	}
 	if err := maintenanceBody(cmd, s.operation, body); err != nil {
 		return err
 	}
@@ -204,6 +209,29 @@ func (a *app) run(cmd *cobra.Command, s commandSpec, args []string) error {
 	}
 	if dryRun {
 		return a.printDryRun(result)
+	}
+	if op == "createCluster" || op == "getCluster" || op == "getClusterStatus" {
+		a.encryptionWarning(result)
+	}
+	if op == "rotateClusterEncryption" {
+		if wait, _ := cmd.Flags().GetBool("wait"); wait {
+			timeout, _ := cmd.Flags().GetDuration("timeout")
+			id, _ := nested(result, "operationId").(string)
+			if id == "" {
+				id, _ = nested(result, "id").(string)
+			}
+			if id == "" {
+				return fmt.Errorf("rotation accepted without an operation ID")
+			}
+			fmt.Fprintf(a.opts.Err, "Operation %s accepted.\n", cell(id))
+			return a.waitOperation(cmd.Context(), id, timeout, true)
+		}
+	}
+	if op == "verifyKMSProvider" && nested(result, "verified") != true {
+		if err := a.print(result); err != nil {
+			return err
+		}
+		return fmt.Errorf("KMS verification failed")
 	}
 	if op == "revealOpenBaoUnsealKeys" && a.format == "table" {
 		return a.openBaoUnsealKeysTable(result)

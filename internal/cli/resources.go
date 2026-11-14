@@ -19,6 +19,7 @@ import (
 )
 
 func (a *app) specialFlags(c *cobra.Command, s commandSpec) {
+	encryptionFlags(c, s.operation)
 	openBaoFlags(c, s.operation)
 	notificationFlags(c, s.operation)
 	switch {
@@ -146,6 +147,19 @@ func (a *app) specialFlags(c *cobra.Command, s commandSpec) {
 }
 
 func (a *app) body(cmd *cobra.Command, s commandSpec, args []string) (any, error) {
+	if s.operation == "createRestore" {
+		into, _ := cmd.Flags().GetString("into-new")
+		if into == "" {
+			for _, flag := range []string{"encryption-mode", "kms", "acknowledge-data-loss", "kms-credential-file"} {
+				if cmd.Flags().Changed(flag) {
+					return nil, usageError("--%s requires --into-new", flag)
+				}
+			}
+		}
+	}
+	if s.operation == "createKMSProvider" || s.operation == "updateKMSProvider" || s.operation == "verifyKMSProvider" || s.operation == "unlockCluster" || s.operation == "rotateClusterEncryption" {
+		return a.encryptionBody(cmd, s.operation, args)
+	}
 	if s.operation == "createAPIToken" {
 		return a.tokenBody(cmd)
 	}
@@ -194,6 +208,10 @@ func (a *app) body(cmd *cobra.Command, s commandSpec, args []string) (any, error
 		return body, nil
 	}
 	file, _ := cmd.Flags().GetString("file")
+	credentialFile, _ := cmd.Flags().GetString("kms-credential-file")
+	if file == "-" && credentialFile == "-" {
+		return nil, usageError("--file and --kms-credential-file cannot both read stdin")
+	}
 	if file != "" {
 		// A complete file replaces convenience body construction for every
 		// operation. Only execution/routing controls and API query flags may
@@ -206,8 +224,14 @@ func (a *app) body(cmd *cobra.Command, s commandSpec, args []string) (any, error
 				return
 			}
 			switch flag.Name {
-			case "file", "wait", "timeout", "yes", "into-new", "dry-run":
+			case "file", "wait", "timeout", "yes", "into-new", "dry-run", "kms-credential-file":
 				return
+			}
+			if s.operation == "createRestore" {
+				into, _ := cmd.Flags().GetString("into-new")
+				if into != "" && (flag.Name == "encryption-mode" || flag.Name == "kms" || flag.Name == "acknowledge-data-loss") {
+					return
+				}
 			}
 			for _, query := range s.query {
 				if flag.Name == query.name {
@@ -688,6 +712,26 @@ func (a *app) clone(cmd *cobra.Command, cluster, name string, body any) error {
 		}
 	}
 	spec["dataSource"] = dataSource
+	if sourceEncryption := nested(spec, "encryption"); sourceEncryption != nil {
+		mode, _ := cmd.Flags().GetString("encryption-mode")
+		kms, _ := cmd.Flags().GetString("kms")
+		if mode == "" {
+			mode, _ = nested(sourceEncryption, "mode").(string)
+		}
+		if kms == "" {
+			kms, _ = nested(sourceEncryption, "kms").(string)
+		}
+		// Use the normal create validator and secure credential reader.
+		if err := cmd.Flags().Set("encryption-mode", mode); err != nil {
+			return err
+		}
+		if err := cmd.Flags().Set("kms", kms); err != nil {
+			return err
+		}
+	}
+	if err := a.applyEncryption(cmd, map[string]any{"spec": spec}); err != nil {
+		return err
+	}
 	op := "createCluster"
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if dryRun {
@@ -704,5 +748,6 @@ func (a *app) clone(cmd *cobra.Command, cluster, name string, body any) error {
 	if dryRun {
 		return a.printDryRun(result)
 	}
+	a.encryptionWarning(result)
 	return a.print(result)
 }

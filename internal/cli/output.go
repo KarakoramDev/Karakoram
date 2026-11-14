@@ -235,6 +235,9 @@ func (a *app) table(rows []any) error {
 			if k == "status" {
 				if status, ok := v.(map[string]any); ok {
 					v = status["phase"]
+					if locked, _ := nested(status, "encryption", "lockedMembers").([]any); len(locked) > 0 || nested(status, "encryption", "state") == "Locked" {
+						v = cell(v) + " (Locked)"
+					}
 				}
 			}
 			if nestedTableValue(v) {
@@ -303,6 +306,15 @@ func providerDefault(m map[string]any) string {
 	return "-"
 }
 
+func providerEncryption(m map[string]any) string {
+	versions, _ := m["versions"].([]any)
+	parts := make([]string, 0, len(versions))
+	for _, version := range versions {
+		parts = append(parts, cell(nested(version, "version"))+"="+strconv.FormatBool(nested(version, "encryption") == true))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func topologyDefaults(topology any) string {
 	defaults, _ := nested(topology, "defaults").(map[string]any)
 	parts := []string{}
@@ -343,6 +355,7 @@ func (a *app) providersTable(v any, list bool) error {
 				"name": provider["name"], "engine": provider["displayName"],
 				"versions": cell(provider["versions"]), "defaultVersion": providerDefault(provider),
 				"topologies": types, "presets": cell(provider["presets"]), "backupTypes": provider["backupTypes"],
+				"encryption": providerEncryption(provider),
 			})
 		}
 		if err := a.print(map[string]any{"items": rows, "nextCursor": nested(v, "nextCursor")}); err != nil {
@@ -358,6 +371,7 @@ func (a *app) providersTable(v any, list bool) error {
 	w := tabwriter.NewWriter(a.opts.Out, 0, 4, 2, ' ', 0)
 	fmt.Fprintf(w, "Provider\t%s\nEngine\t%s\nVersions\t%s\nDefault version\t%s\nPresets\t%s\nBackup types\t%s\n",
 		cell(provider["name"]), cell(provider["displayName"]), cell(provider["versions"]), providerDefault(provider), cell(provider["presets"]), cell(provider["backupTypes"]))
+	fmt.Fprintf(w, "Encryption by version\t%s\n", providerEncryption(provider))
 	fmt.Fprintln(w, "\nTopologies\nTYPE\tNAME\tKEY DEFAULTS")
 	topologies, _ := provider["topologies"].([]any)
 	for _, topology := range topologies {

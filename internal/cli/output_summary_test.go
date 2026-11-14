@@ -45,7 +45,7 @@ func TestPITRWindowOutputsAllIntervals(t *testing.T) {
 
 const summaryProvider = `{
   "name":"psmdb","displayName":"Percona Server for MongoDB",
-  "versions":[{"version":"7.0","major":"7.0","default":false,"status":"supported"},{"version":"8.0","major":"8.0","default":true,"status":"supported"}],
+  "versions":[{"version":"7.0","major":"7.0","default":false,"status":"supported","encryption":false},{"version":"8.0","major":"8.0","default":true,"status":"supported","encryption":false}],
   "backupTypes":["logical","physical"],
   "presets":[{"name":"dev","displayName":"Development","spec":{"components":{"engine":{"replicas":1}}}}],
   "topologies":[
@@ -71,7 +71,7 @@ func TestProviderHumanSummaryAndUnchangedDocuments(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("code=%d stderr=%q", code, stderr)
 			}
-			for _, want := range []string{"psmdb", "Percona Server for MongoDB", "7.0", "8.0", "replicaSet", "sharded", "dev", "-o json", "-o yaml"} {
+			for _, want := range []string{"psmdb", "Percona Server for MongoDB", "7.0", "8.0", "7.0=false, 8.0=false", "replicaSet", "sharded", "dev", "-o json", "-o yaml"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("missing %q: %q", want, out)
 				}
