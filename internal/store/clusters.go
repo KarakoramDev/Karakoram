@@ -71,6 +71,9 @@ func (s *Store) CreateCluster(ctx context.Context, c *domain.Cluster) error {
 	if _, err = tx.ExecContext(ctx, "INSERT INTO clusters(namespace,name,spec,status,internal,generation,deleting,delete_options,created,updated,requested_by,managed_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", c.Namespace, c.Name, spec, status, []byte(internal), c.Generation, c.Deleting, opts, c.CreatedAt.UnixNano(), c.UpdatedAt.UnixNano(), c.RequestedBy, string(managed)); err != nil {
 		return typed(err)
 	}
+	if err = stageEncryptionCreate(ctx, tx, c); err != nil {
+		return err
+	}
 	if err = acceptClusterOperation(ctx, tx, c.Ref()); err != nil {
 		return err
 	}

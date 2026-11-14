@@ -87,7 +87,7 @@ func (s *Store) BeginNamespaceDeletion(ctx context.Context, expected *domain.Nam
 	if count != 0 {
 		blockers = append(blockers, fmt.Sprintf("%d clusters", count))
 	}
-	for _, item := range []struct{ kind, label string }{{"storage", "backup storages"}, {"backup", "backup records"}, {"orphaned-volume", "orphaned volume records"}} {
+	for _, item := range []struct{ kind, label string }{{"storage", "backup storages"}, {"kms-provider", "KMS providers"}, {"backup", "backup records"}, {"orphaned-volume", "orphaned volume records"}} {
 		scope := " AND substr(scope,1,?)=?"
 		args := []any{item.kind, len(namespace) + 1, namespace + ":"}
 		if item.kind != "backup" {

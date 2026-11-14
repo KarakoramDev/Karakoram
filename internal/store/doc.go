@@ -47,4 +47,13 @@
 // with identity-bound AES-GCM. Password and refresh/API token hashes are stored
 // separately from public resource metadata. List methods omit authentication
 // secrets; callers needing hashes use the identity-specific Get methods.
+//
+// Encryption root-key wraps and engine-key ciphertexts are retained indefinitely,
+// including after cluster deletion. There is intentionally no encryption garbage
+// collection API: retained backups and archives can still need these rows.
+// Imports preserve original entry IDs and cluster identities because both are
+// authenticated data. KMS credentials use a separate identity-bound seal domain.
+// WithEncryptionCreate commits root keys and imports with cluster desired state.
+// WithEncryptionProvider fences the escrow configuration against concurrent
+// provider edits before the new keyring's reference is committed.
 package store
