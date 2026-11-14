@@ -251,6 +251,24 @@ func (c *Client) requestBytes(ctx context.Context, hc *http.Client, method, path
 		return &HTTPError{StatusCode: res.StatusCode, Method: method, Action: parts[0], ConfigChangeAck: ack}
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		// Encryption diagnostics may contain key material from a remote peer.
+		// Classify only the public code/status; never propagate a response body.
+		if parts[0] == EncryptionUnlockPath || parts[0] == EncryptionKVPath || parts[0] == EncryptionKVDeletePath || parts[0] == EncryptionKVPathsPath {
+			code := ""
+			switch res.StatusCode {
+			case http.StatusLocked:
+				code = EncryptionErrLocked
+			case http.StatusServiceUnavailable:
+				code = EncryptionErrKMSUnreachable
+			case http.StatusBadGateway:
+				code = EncryptionErrKMSDenied
+			case http.StatusConflict:
+				code = EncryptionErrConflict
+			case http.StatusNotFound:
+				code = EncryptionErrNotEncrypted
+			}
+			return &EncryptionError{Code: code, StatusCode: res.StatusCode}
+		}
 		var diagnostic ErrorResponse
 		data, readErr := io.ReadAll(io.LimitReader(res.Body, 8<<10))
 		if readErr == nil && json.Unmarshal(data, &diagnostic) == nil && diagnostic.Error != "" {
@@ -291,7 +309,13 @@ func (c *Client) requestBytes(ctx context.Context, hc *http.Client, method, path
 		// Keep this larger allowance confined to the pinned control-plane pull.
 		limit = 768 << 20
 	}
-	return json.NewDecoder(io.LimitReader(res.Body, limit)).Decode(output)
+	err = json.NewDecoder(io.LimitReader(res.Body, limit)).Decode(output)
+	if err != nil && (parts[0] == EncryptionUnlockPath || parts[0] == EncryptionKVPath || parts[0] == EncryptionKVDeletePath || parts[0] == EncryptionKVPathsPath) {
+		// Type errors can include response values. Keep even malformed success
+		// responses out of caller diagnostics.
+		return errors.New("encryption response could not be decoded")
+	}
+	return err
 }
 
 // ErrConfigUnchanged means the applied configuration still has a current steady
@@ -495,4 +519,44 @@ func AuthenticateBearerHash(r *http.Request, expectedHash string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(actual[:], expected) == 1 && ok
+}
+
+// EncryptionError contains only public protocol metadata, never remote diagnostics.
+type EncryptionError struct {
+	Code       string
+	StatusCode int
+}
+
+func (e *EncryptionError) Error() string {
+	return fmt.Sprintf("encryption request failed (%d, %s)", e.StatusCode, e.Code)
+}
+
+func (c *Client) EncryptionUnlock(ctx context.Context, in EncryptionUnlockRequest) (EncryptionUnlockResponse, error) {
+	var out EncryptionUnlockResponse
+	err := c.request(ctx, http.MethodPost, EncryptionUnlockPath, in, &out)
+	return out, err
+}
+
+func (c *Client) EncryptionKV(ctx context.Context, mount, path string) (EncryptionKVList, error) {
+	var out EncryptionKVList
+	query := url.Values{"mount": {mount}, "path": {path}}
+	err := c.request(ctx, http.MethodGet, EncryptionKVPath+"?"+query.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) EncryptionPaths(ctx context.Context, mount string) (EncryptionKVPaths, error) {
+	var out EncryptionKVPaths
+	query := url.Values{"mount": {mount}}
+	err := c.request(ctx, http.MethodGet, EncryptionKVPathsPath+"?"+query.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) EncryptionKVPut(ctx context.Context, in EncryptionKVPut) (EncryptionKVRecord, error) {
+	var out EncryptionKVRecord
+	err := c.request(ctx, http.MethodPut, EncryptionKVPath, in, &out)
+	return out, err
+}
+
+func (c *Client) EncryptionKVDelete(ctx context.Context, in EncryptionKVDelete) error {
+	return c.request(ctx, http.MethodPost, EncryptionKVDeletePath, in, nil)
 }

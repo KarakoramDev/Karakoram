@@ -92,7 +92,10 @@ func (a *nodeAgent) startupHealth() error {
 		return errors.New("supervisor is shut down")
 	}
 	for _, process := range a.sup.children {
-		if process.desired && process.startError != nil {
+		// Manual unlock intentionally stops the database, not the agent.
+		// Platform startup must remain healthy or it would restart a locked
+		// container forever. Native database readiness remains unhealthy.
+		if process.desired && process.startError != nil && !errors.Is(process.startError, errEncryptionLocked) {
 			return process.startError
 		}
 	}

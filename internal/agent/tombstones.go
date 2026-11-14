@@ -218,10 +218,11 @@ func (a *nodeAgent) attachResolutionTombstones(status *agentapi.Status) {
 }
 
 // Skip the native renderer only for a pure resolver-set change on an applied
-// configuration. Cached startup always runs Apply to reconstruct supervision.
+// configuration. Cached startup always runs Apply to reconstruct supervision,
+// and so does an encryption recovery apply owed after an unlock (applyMu held).
 func (a *nodeAgent) applyEngineWithTombstones(ctx context.Context, c agentapi.MemberConfig) ([]string, error) {
 	old := a.config()
-	if old.ConfigVersion != 0 && (c.ResolutionTombstonesPresent != old.ResolutionTombstonesPresent || len(c.ResolutionTombstones) > 0 || !slices.Equal(old.ResolutionTombstones, c.ResolutionTombstones)) {
+	if !a.encryptionRecovery && old.ConfigVersion != 0 && (c.ResolutionTombstonesPresent != old.ResolutionTombstonesPresent || len(c.ResolutionTombstones) > 0 || !slices.Equal(old.ResolutionTombstones, c.ResolutionTombstones)) {
 		left, right := old, c
 		left.ResolutionTombstones, right.ResolutionTombstones = nil, nil
 		left.ResolutionTombstonesPresent, right.ResolutionTombstonesPresent = false, false

@@ -68,6 +68,16 @@ func (a *nodeAgent) retryApplies(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		case <-a.encryptionWake:
+			// Unlock is a new runtime prerequisite, not another failed apply.
+			// Retry immediately instead of waiting for the previous backoff.
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			delay = time.Second
 		}
 		attempted, err := a.retryApply(ctx)
 		if !attempted && err == nil {

@@ -261,6 +261,9 @@ func (n *Node) actionLocked(ctx context.Context, name, action string) error {
 // beforeStart runs optional engine preparation under applyMu. The callback must
 // not invoke process actions; explicit controls and pulled intent share it.
 func (n *Node) beforeStart(ctx context.Context, name string) error {
+	if err := n.a.encryptionGate(); err != nil {
+		return err
+	}
 	if preparer, ok := n.a.engine.(interface {
 		BeforeStart(context.Context, *Node, string) error
 	}); ok {

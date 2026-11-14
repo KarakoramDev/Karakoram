@@ -72,6 +72,7 @@ type supervisor struct {
 	mu                  sync.Mutex
 	children            map[string]*child
 	maintenance, closed bool
+	encryptionBlocked   bool
 	// closing is published before taking mu so liveness never waits on process
 	// management or filesystem/exec work performed under that mutex.
 	closing      atomic.Bool
@@ -112,6 +113,9 @@ func (s *supervisor) startLocked(name string, p *child) (err error) {
 	}()
 	if s.closed {
 		return errors.New("supervisor shut down")
+	}
+	if s.encryptionBlocked {
+		return errEncryptionLocked
 	}
 	if p.cmd != nil {
 		return nil
@@ -437,6 +441,39 @@ func (s *supervisor) closeLaunches() {
 
 func (s *supervisor) shutdown(ctx context.Context) error {
 	s.closeLaunches()
+	err := s.stopChildren(ctx)
+	s.outputStop.Do(func() { close(s.outputDone) })
+	return err
+}
+
+// suspendEncryption fences new launches before stopping and reaping every child.
+// A recovery apply releases this fence after unlock, before configuring children.
+func (s *supervisor) suspendEncryption(ctx context.Context) {
+	s.mu.Lock()
+	s.encryptionBlocked = true
+	for _, p := range s.children {
+		p.desired = false
+		p.generation++
+	}
+	s.mu.Unlock()
+	_ = s.stopChildren(ctx)
+}
+
+func (s *supervisor) resumeEncryption() {
+	s.mu.Lock()
+	if s.encryptionBlocked {
+		for _, p := range s.children {
+			// Failed applies while locked may have set desired again. Never
+			// launch stale specs before the recovery apply configures them.
+			p.desired = false
+			p.generation++
+		}
+	}
+	s.encryptionBlocked = false
+	s.mu.Unlock()
+}
+
+func (s *supervisor) stopChildren(ctx context.Context) error {
 	s.mu.Lock()
 	names := s.orderedChildrenLocked()
 	s.mu.Unlock()
@@ -479,7 +516,6 @@ func (s *supervisor) shutdown(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("stop %s: %w", name, err))
 		}
 	}
-	s.outputStop.Do(func() { close(s.outputDone) })
 	return errors.Join(errs...)
 }
 

@@ -118,6 +118,10 @@ type nodeAgent struct {
 	applyRetry            *agentapi.MemberConfig
 	heartbeatSessionOnce  sync.Once
 	heartbeatSession      string
+	encryption            *memberEncryption
+	encryptionWake        chan struct{}
+	encryptionRecovery    bool // guarded by applyMu
+	runtimeContext        context.Context
 
 	// Retirement-resolution tombstones (tombstones.go): resolutionTombstones is
 	// guarded by mu; resolutionMu guards the remaining resolution fields.
@@ -176,6 +180,7 @@ func (a *nodeAgent) apply(ctx context.Context, c agentapi.MemberConfig) (changes
 		a.mu.Lock()
 		a.pullRevision = ""
 		if applyErr == nil {
+			a.encryptionRecovery = false
 			a.pullRevision = c.PullRevision
 			a.changeRevision = c.ChangeRevision
 			a.contentRevision = c.ContentRevision
@@ -239,6 +244,13 @@ func (a *nodeAgent) apply(ctx context.Context, c agentapi.MemberConfig) (changes
 	}
 	a.setStartupError(nil)
 	agentInitialization = false
+	a.ensureEncryption(c)
+	if err := a.prepareEncryptionApply(); err != nil {
+		return nil, err
+	}
+	if a.encryptionRecovery {
+		c.CertificateReloadOnly = false
+	}
 	if a.engine != nil {
 		return a.applyEngine(ctx, c)
 	}
@@ -377,8 +389,22 @@ func Run(ctx context.Context, o Options, engines ...Engine) (runErr error) {
 	}
 	defer client.Close()
 	a := &nodeAgent{o: o, client: client, sup: newSupervisor(os.Stdout), started: time.Now(), engine: engine, resolutionContext: ctx}
+	a.runtimeContext = context.WithoutCancel(ctx)
+	a.encryptionWake = make(chan struct{}, 1)
+	// Stop children before discarding keys: shutdown is deferred below this.
+	defer func() {
+		a.mu.RLock()
+		m := a.encryption
+		a.mu.RUnlock()
+		if m != nil {
+			m.close()
+		}
+	}()
 	a.sup.ownershipDir = filepath.Join(o.DataDir, "karakoram", "processes")
 	a.sup.beforeStart = func() error {
+		if err := a.encryptionGate(); err != nil {
+			return err
+		}
 		c := a.config()
 		if c.Volume == nil {
 			if observed := a.volumeObservation(); observed != nil {
@@ -580,7 +606,7 @@ func (a *nodeAgent) status(ctx context.Context) (result agentapi.Status) {
 		mysqlRestoreCertification = capability.SupportsMySQLRestoreCertification()
 	}
 	agentBuild := agentapi.AgentBuild{Version: buildversion.Version, Commit: buildversion.Commit, Build: buildversion.BuildIdentity()}
-	return agentapi.Status{Agent: agentBuild, Processes: states, PBMRestoreFence: a.allowedProcess("pbm-agent"), PBMRestoreIdentity: true, CertificateReloadOnly: certificateReloadOnly, MySQLRestoreCertification: mysqlRestoreCertification, Maintenance: maintenance, Disk: disk, EngineVersion: version, ConfigVersion: a.config().ConfigVersion, Error: stateError, MongoReady: mongoReady, MongoError: mongoError, Volume: a.volumeObservation(), HostFingerprint: hostFingerprint(), UptimeSeconds: int64(time.Since(a.started).Seconds()), Resources: containerResources()}
+	return agentapi.Status{Encryption: a.encryptionStatus(), Agent: agentBuild, Processes: states, PBMRestoreFence: a.allowedProcess("pbm-agent"), PBMRestoreIdentity: true, CertificateReloadOnly: certificateReloadOnly, MySQLRestoreCertification: mysqlRestoreCertification, Maintenance: maintenance, Disk: disk, EngineVersion: version, ConfigVersion: a.config().ConfigVersion, Error: stateError, MongoReady: mongoReady, MongoError: mongoError, Volume: a.volumeObservation(), HostFingerprint: hostFingerprint(), UptimeSeconds: int64(time.Since(a.started).Seconds()), Resources: containerResources()}
 }
 
 func (a *nodeAgent) handler() http.Handler {

@@ -3,6 +3,8 @@
 
 package agent
 
+import "context"
+
 // EncryptionRuntime is what engine runners see of the member's at-rest
 // encryption state (ADR 0071). Node.Encryption returns nil for unencrypted
 // clusters. Engine runners must not start database processes while Ready is
@@ -32,4 +34,10 @@ type EncryptionRuntime interface {
 	// by the broker, including soft-deleted versions (version 0 = latest).
 	// Used by agent-side decryption of engine artifacts (MySQL binary logs).
 	EngineKey(mount, path string, version int) (map[string]any, bool)
+}
+
+// ContextEncryptionRuntime supports cancellable fetch-on-miss engine-key reads.
+type ContextEncryptionRuntime interface {
+	EncryptionRuntime
+	EngineKeyContext(context.Context, string, string, int) (map[string]any, bool)
 }
