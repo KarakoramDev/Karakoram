@@ -46,6 +46,8 @@ func (g groupView) data() []*member {
 func (g groupView) primary(ctx context.Context, rc *engine.Context) (*member, pgspec.StatusResponse, error) {
 	var leader *member
 	var status pgspec.StatusResponse
+	var failed pgspec.StatusResponse
+	var failure error
 	for _, m := range g.data() {
 		if m.Removing {
 			continue
@@ -56,6 +58,12 @@ func (g groupView) primary(ctx context.Context, rc *engine.Context) (*member, pg
 				return nil, status, ctx.Err()
 			}
 			continue
+		}
+		if !st.Running && st.BootstrapError != "" {
+			terminal := nativeBootstrapError(m.Name, st)
+			if failed.BootstrapError == "" || terminal != nil {
+				failed, failure = st, terminal
+			}
 		}
 		if g.formation.Topology == "distributed" && st.Leader != m.Name {
 			continue
@@ -68,6 +76,12 @@ func (g groupView) primary(ctx context.Context, rc *engine.Context) (*member, pg
 		}
 	}
 	if leader == nil {
+		if failure != nil {
+			return nil, failed, failure
+		}
+		if failed.BootstrapError != "" {
+			return nil, failed, engine.ErrUnavailable
+		}
 		return nil, status, engine.ErrUnavailable
 	}
 	return leader, status, nil

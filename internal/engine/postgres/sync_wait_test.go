@@ -70,6 +70,63 @@ func TestMemberReadinessWaitReasons(t *testing.T) {
 	}
 }
 
+func TestTerminalBootstrapFailureStopsReadinessAndConvergence(t *testing.T) {
+	for _, stage := range []string{"deployed", "joined"} {
+		t.Run(stage, func(t *testing.T) {
+			p, rc, b := setup(t, "ha")
+			s := converge(t, p, rc)
+			m := s.find("demop0")
+			m.Stage = stage
+			if err := save(rc.Cluster, s); err != nil {
+				t.Fatal(err)
+			}
+			b.statusOverrides = map[string]pgspec.StatusResponse{
+				m.Name: {BootstrapFailed: true, BootstrapError: "PatroniFatalException: Failed to bootstrap cluster; pgBackRest error [032] password=private\n" + strings.Repeat("x", 1000)},
+			}
+			ok, err := ready(t.Context(), rc, m)
+			if ok || !errors.Is(err, engine.ErrInvalid) || !strings.Contains(err.Error(), "pgBackRest error [032]") || strings.Contains(err.Error(), "private") || strings.ContainsAny(err.Error(), "\r\n") || len(err.Error()) > 650 {
+				t.Fatalf("terminal bootstrap readiness=%v err=%v", ok, err)
+			}
+			_, err = p.Sync(t.Context(), rc)
+			if !errors.Is(err, engine.ErrInvalid) || !strings.Contains(err.Error(), "native bootstrap failed") {
+				t.Fatalf("terminal bootstrap kept convergence waiting: %v", err)
+			}
+		})
+	}
+}
+
+func TestTransientBootstrapFailureSurfacesWaitAndClearsAfterRecovery(t *testing.T) {
+	for _, stage := range []string{"deployed", "joined"} {
+		t.Run(stage, func(t *testing.T) {
+			p, rc, b := setup(t, "ha")
+			s := converge(t, p, rc)
+			m := s.find("demop0")
+			m.Stage = stage
+			if err := save(rc.Cluster, s); err != nil {
+				t.Fatal(err)
+			}
+			b.statusOverrides = map[string]pgspec.StatusResponse{m.Name: {
+				BootstrapError: "PatroniFatalException: Failed to bootstrap cluster; pgBackRest error [082] password=private",
+			}}
+			for range 3 {
+				_, err := p.Sync(t.Context(), rc)
+				if err != nil || !strings.Contains(rc.SyncWait, "pgBackRest error [082]") || strings.Contains(rc.SyncWait, "private") {
+					t.Fatalf("retry failed or hid native error: wait=%q err=%v", rc.SyncWait, err)
+				}
+			}
+			b.statusOverrides[m.Name] = pgspec.StatusResponse{BootstrapError: "PatroniFatalException: Failed to bootstrap cluster; pgBackRest error [032]"}
+			if _, err := p.Sync(t.Context(), rc); err != nil || !strings.Contains(rc.SyncWait, "[032]") {
+				t.Fatalf("retained old-launch diagnostic became terminal or vanished: wait=%q err=%v", rc.SyncWait, err)
+			}
+			delete(b.statusOverrides, m.Name)
+			converge(t, p, rc)
+			if strings.Contains(rc.SyncWait, "pgBackRest") {
+				t.Fatalf("recovery retained stale native diagnostic: %q", rc.SyncWait)
+			}
+		})
+	}
+}
+
 type waitInventoryBackend struct {
 	*fakeBackend
 }

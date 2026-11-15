@@ -263,8 +263,11 @@ func restoreArgs(s pgspec.Spec, p paths) ([]string, error) {
 	}
 	args := []string{"--config=" + filepath.Join(p.root, "pgbackrest-restore.conf"), "--stanza=" + r.Source.Stanza, "--pg1-path=" + p.pgdata, "--delta", "--target-action=promote"}
 	if s.Encryption != nil {
-		command := pgbackrestCommand(s, p, "pgbackrest-restore.conf") + " --repo=256 --stanza=" + shellQuote(r.Source.Stanza) + " archive-get %%f %%p"
-		args = append(args, "--repo=256", "--recovery-option=restore_command="+wrapTDE(command, filepath.Join(s.BinDir, "pg_tde_restore_encrypt")))
+		command := pgbackrestCommand(s, p, "pgbackrest-restore.conf") + " --repo=1 --stanza=" + shellQuote(r.Source.Stanza) + " archive-get %%f %%p"
+		// pgBackRest places recovery-option values inside PostgreSQL string
+		// literals verbatim; shell quoting in the nested command needs escaping.
+		recovery := strings.NewReplacer(`\`, `\\`, "'", "''").Replace(wrapTDE(command, filepath.Join(s.BinDir, "pg_tde_restore_encrypt")))
+		args = append(args, "--repo=1", "--recovery-option=restore_command="+recovery)
 	}
 	if s.Backup == nil || s.Backup.Repository.Path != r.Source.Path {
 		args = append(args, "--archive-mode=off")
@@ -448,7 +451,7 @@ func render(s pgspec.Spec, p paths, statements []string) ([]renderedFile, error)
 		}
 		files = append(files,
 			renderedFile{"encryption-bootstrap.sql", bootstrapSQL, false},
-			renderedFile{"pgbackrest-child", encryptedPgBackRestScript(s), true},
+			renderedFile{"pgbackrest-child", encryptedPgBackRestScript(s, p), true},
 			renderedFile{"bootstrap-encryption.sh", encryptionBootstrapScript(s, p), true},
 			renderedFile{"pg_tde_basebackup", encryptionToolScript(s, p, "pg_tde_basebackup"), true},
 			renderedFile{"pg_tde_rewind", encryptionToolScript(s, p, "pg_tde_rewind"), true},
@@ -482,7 +485,13 @@ func render(s pgspec.Spec, p paths, statements []string) ([]renderedFile, error)
 		if s.Encryption != nil {
 			cmd += encryptionClearPendingScript(p)
 		}
-		cmd += "export PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\n/usr/bin/pgbackrest"
+		failure := filepath.Join(p.root, "bootstrap-restore-error.json")
+		cmd += "rm -f -- " + shellQuote(failure) + " " + shellQuote(failure+".tmp") + "\n"
+		binary := "/usr/bin/pgbackrest"
+		if s.Encryption != nil {
+			binary = shellQuote(filepath.Join(p.root, "pgbackrest-child"))
+		}
+		cmd += "export PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\nif " + binary
 		args, err := restoreArgs(s, p)
 		if err != nil {
 			return nil, err
@@ -490,6 +499,13 @@ func render(s pgspec.Spec, p paths, statements []string) ([]renderedFile, error)
 		for _, a := range args {
 			cmd += " " + shellQuote(a)
 		}
+		cmd += "; then\nrm -f -- " + shellQuote(failure) + "\nelse\ncode=$?\n"
+		// Trust the native process exit status, not text from an object-store
+		// response in its logs, when classifying deterministic restore failures.
+		cmd += "printf '{\"exitCode\":%s}\\n' \"$code\" > " + shellQuote(failure+".tmp")
+		cmd += "\nsync " + shellQuote(failure+".tmp")
+		cmd += "\nmv " + shellQuote(failure+".tmp") + " " + shellQuote(failure)
+		cmd += "\nsync " + shellQuote(p.root) + "\nexit \"$code\"\nfi"
 		if s.Encryption != nil {
 			cmd += "\n" + encryptionReceiptScript(p)
 		}

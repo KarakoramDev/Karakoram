@@ -193,8 +193,17 @@ func (p *Core) runCitusRestore(ctx context.Context, rc *engine.Context, op *doma
 		case "citus-primaries":
 			for _, name := range c.Seeds {
 				st, err := live(ctx, rc, name)
+				if err == nil {
+					if terminal := nativeBootstrapError(name, st); terminal != nil {
+						return fail(terminal)
+					}
+				}
 				if err != nil || !st.Running || st.Role != "primary" {
-					return backupResult(cp, false), err
+					result := backupResult(cp, false)
+					if err == nil {
+						result.Message = nativeBootstrapWait(name, st)
+					}
+					return result, err
 				}
 				if err = pgAction(ctx, rc, name, "rekey", struct{}{}, nil); err != nil {
 					return fail(err)
@@ -210,7 +219,9 @@ func (p *Core) runCitusRestore(ctx context.Context, rc *engine.Context, op *doma
 			for _, m := range s.data() {
 				ok, err := ready(ctx, rc, m)
 				if err != nil || !ok {
-					return backupResult(cp, false), err
+					result := backupResult(cp, false)
+					result.Message = rc.SyncWait
+					return result, err
 				}
 			}
 			cp.Step = "citus-metadata"

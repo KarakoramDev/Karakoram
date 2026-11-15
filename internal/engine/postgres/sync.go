@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
@@ -308,6 +309,22 @@ func live(ctx context.Context, rc *engine.Context, name string) (pgspec.StatusRe
 	err = a.Engine(ctx, "postgres", "status", struct{}{}, &out)
 	return out, err
 }
+func nativeBootstrapError(name string, st pgspec.StatusResponse) error {
+	// pgBackRest [032] is OptionInvalidValueError: retrying the same assigned
+	// configuration cannot repair it. Other native failures remain retryable.
+	if st.Running || !st.BootstrapFailed || !strings.Contains(st.BootstrapError, "pgBackRest error [032]") {
+		return nil
+	}
+	return engine.Invalid("member %s native bootstrap failed: %s", name, observationErrorSummary(errors.New(st.BootstrapError)))
+}
+
+func nativeBootstrapWait(name string, st pgspec.StatusResponse) string {
+	if st.Running || st.BootstrapError == "" {
+		return ""
+	}
+	return fmt.Sprintf("waiting for member %s native bootstrap retry: %s", name, observationErrorSummary(errors.New(st.BootstrapError)))
+}
+
 func ready(ctx context.Context, rc *engine.Context, m *member) (bool, error) {
 	return memberReady(ctx, rc, m, false)
 }
@@ -322,7 +339,13 @@ func memberReady(ctx context.Context, rc *engine.Context, m *member, gateRestart
 		return false, nil
 	}
 	if !st.Running {
+		if err := nativeBootstrapError(m.Name, st); err != nil {
+			return false, err
+		}
 		rc.SyncWait = fmt.Sprintf("waiting for member %s native process to run", m.Name)
+		if reason := nativeBootstrapWait(m.Name, st); reason != "" {
+			rc.SyncWait = reason
+		}
 		return false, nil
 	}
 	if m.Role == "data" && patroniTopology(m.Topology) && st.Role != "primary" && (st.Role != "replica" || !st.Streaming) {
@@ -949,7 +972,17 @@ func (p *Core) Sync(ctx context.Context, rc *engine.Context) (result engine.Resu
 			}
 		}
 		if e != nil || !st.Running {
+			if e == nil {
+				if err := nativeBootstrapError(m.Name, st); err != nil {
+					return result, err
+				}
+			}
 			rc.SyncWait = nativeObservationWait(m.Name, e)
+			if e == nil {
+				if reason := nativeBootstrapWait(m.Name, st); reason != "" {
+					rc.SyncWait = reason
+				}
+			}
 			service, err := rc.Backend.GetService(ctx, m.Name)
 			desired := desiredComponent(rc, m)
 			if m.Role == "proxy" && service != nil && engine.ProxyRolloutSuperseded(err, m.Name, desired.Replicas, desired.Resources) {

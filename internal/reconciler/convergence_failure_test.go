@@ -6,6 +6,7 @@ package reconciler
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,5 +102,65 @@ func TestConvergenceFailureDoesNotObserveTheGenerationAsApplied(t *testing.T) {
 	}
 	if c.Status.ObservedGeneration != 1 {
 		t.Fatalf("failed generation was observed as applied: %d", c.Status.ObservedGeneration)
+	}
+}
+
+func TestNativeBootstrapCreateFailureAndRetryDiagnostics(t *testing.T) {
+	for _, terminal := range []bool{false, true} {
+		name, code := "retryable", "082"
+		if terminal {
+			name, code = "invalid option", "032"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := &operationProvider{fakeProvider: lifecycleProvider().fakeProvider}
+			recovered := false
+			message := "member demop0 native bootstrap failed: PatroniFatalException: Failed to bootstrap cluster; pgBackRest error [" + code + "] password=private"
+			p.syncFn = func(rc *engine.Context) (engine.Result, error) {
+				if recovered {
+					return engine.Result{}, nil
+				}
+				if terminal {
+					return engine.Result{}, engine.Invalid("%s", message)
+				}
+				rc.SyncWait = message
+				return engine.Result{RequeueAfter: time.Second}, nil
+			}
+			p.statusFn = func(*engine.Context) (domain.ClusterStatus, error) {
+				if recovered {
+					return domain.ClusterStatus{Phase: domain.PhaseReady}, nil
+				}
+				return domain.ClusterStatus{Phase: domain.PhaseInitializing}, nil
+			}
+			m, st := newTestManager(t, p)
+			create := &domain.Operation{Kind: domain.OperationCreate}
+			c := &domain.Cluster{Name: "demo", Spec: domain.ClusterSpec{Provider: "fake"}}
+			if err := st.CreateCluster(store.WithOperation(t.Context(), create), c); err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				_, _ = m.reconcile(t.Context(), c.Ref())
+				actual, err := st.GetOperation(t.Context(), create.ID)
+				want := domain.PhaseRunning
+				if terminal {
+					want = domain.PhaseFailed
+				}
+				if err != nil || actual.Phase != want || !strings.Contains(actual.Message, "pgBackRest error ["+code+"]") || strings.Contains(actual.Message, "private") {
+					t.Fatalf("native bootstrap lifecycle lost phase/diagnostic: %+v %v", actual, err)
+				}
+			}
+			if terminal {
+				return
+			}
+			recovered = true
+			_, _ = m.reconcile(t.Context(), c.Ref())
+			actual, err := st.GetOperation(t.Context(), create.ID)
+			if err != nil || actual.Phase != domain.PhaseSucceeded || strings.Contains(actual.Message, "pgBackRest") {
+				t.Fatalf("successful retry retained native failure: %+v %v", actual, err)
+			}
+			cluster, err := st.GetCluster(t.Context(), c.Ref())
+			if err != nil || strings.Contains(cluster.Status.Message, "pgBackRest") {
+				t.Fatalf("recovery retained stale cluster diagnostic: %+v %v", cluster, err)
+			}
+		})
 	}
 }

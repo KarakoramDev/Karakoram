@@ -54,8 +54,8 @@ func cipherEnv(s pgspec.Spec, entry string) ([]string, error) {
 	return []string{"PGBACKREST_REPO1_CIPHER_PASS=" + base64.StdEncoding.EncodeToString(key)}, nil
 }
 
-// Process children inherit every configured repository key. The recovery source
-// uses its own index so restoring a clone never rekeys either repository.
+// Process children inherit active repository keys. The restore source uses a
+// separate variable, selected only by the child running the restore config.
 func processCipherEnv(s pgspec.Spec) ([]string, error) {
 	env, err := cipherEnv(s, "")
 	if err != nil || s.Encryption == nil {
@@ -80,19 +80,34 @@ func processCipherEnv(s pgspec.Spec) ([]string, error) {
 		if s.Bootstrap.Restore.Source.EncryptionEntry == "" {
 			return nil, errors.New("encrypted restore requires its source keyring entry")
 		}
-		if err := add(256, s.Bootstrap.Restore.Source.EncryptionEntry); err != nil {
+		values, err := cipherEnv(s, s.Bootstrap.Restore.Source.EncryptionEntry)
+		if err != nil {
 			return nil, err
 		}
+		env = append(env, strings.Replace(values[0], "PGBACKREST_REPO1_CIPHER_PASS=", "KARAKORAM_RESTORE_CIPHER_PASS=", 1))
 	}
 	return env, nil
 }
 
-func renderRestoreRepository(r pgspec.Repository, p paths, caFile, username string) string {
-	index := 1
-	if r.EncryptionEntry != "" {
-		index = 256
+// Standalone bootstrap and restore actions execute pgBackRest directly rather
+// than through Patroni's child script, so select the source key here too.
+func backupCipherEnv(s pgspec.Spec, p paths, args []string) ([]string, error) {
+	if s.Encryption != nil && s.Bootstrap != nil && s.Bootstrap.Restore != nil {
+		config := "--config=" + filepath.Join(p.root, "pgbackrest-restore.conf")
+		for _, arg := range args {
+			if arg == config {
+				if s.Bootstrap.Restore.Source.EncryptionEntry == "" {
+					return nil, errors.New("encrypted restore requires its source keyring entry")
+				}
+				return cipherEnv(s, s.Bootstrap.Restore.Source.EncryptionEntry)
+			}
+		}
 	}
-	return renderRepositoryIndex(r, p, caFile, username, index)
+	return processCipherEnv(s)
+}
+
+func renderRestoreRepository(r pgspec.Repository, p paths, caFile, username string) string {
+	return renderRepositoryIndex(r, p, caFile, username, 1)
 }
 
 func wrapTDE(command, wrapper string) string {
@@ -102,9 +117,14 @@ func wrapTDE(command, wrapper string) string {
 // Existing postmasters cannot acquire new environment variables on reload.
 // Expand the immutable active passphrase for newly added archive repositories
 // when the child starts, without persisting any passphrase or restarting PG.
-func encryptedPgBackRestScript(s pgspec.Spec) string {
+func encryptedPgBackRestScript(s pgspec.Spec, p paths) string {
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\nset -eu\n: \"${PGBACKREST_REPO1_CIPHER_PASS:?backup encryption key unavailable}\"\n")
+	if s.Bootstrap != nil && s.Bootstrap.Restore != nil {
+		script.WriteString("for arg do\ncase \"$arg\" in\n")
+		script.WriteString(shellQuote("--config=" + filepath.Join(p.root, "pgbackrest-restore.conf")))
+		script.WriteString(") export PGBACKREST_REPO1_CIPHER_PASS=\"${KARAKORAM_RESTORE_CIPHER_PASS:?restore encryption key unavailable}\" ;;\nesac\ndone\n")
+	}
 	if s.Backup != nil {
 		for i := range s.Backup.AdditionalRepositories {
 			fmt.Fprintf(&script, "export PGBACKREST_REPO%d_CIPHER_PASS=\"$PGBACKREST_REPO1_CIPHER_PASS\"\n", i+2)

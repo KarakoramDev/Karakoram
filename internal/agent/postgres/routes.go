@@ -515,6 +515,29 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 			}
 			out = e.status(ctx, s, dataPaths(locked.DataDir()))
 			out.RetirementStopped = retirementStopped(locked, s, dataPaths(locked.DataDir()))
+			if usesPatroni(s) && s.Role == pgspec.RoleData {
+				states, maintenance := locked.Snapshot()
+				e.mu.Lock()
+				if out.Running {
+					e.bootstrapSince = time.Now()
+					e.bootstrapError = ""
+				}
+				since := e.bootstrapSince
+				e.mu.Unlock()
+				if !out.Running && !maintenance && !locked.Stopped("patroni") {
+					out.BootstrapError = patroniBootstrapFailure(locked.LogTail("patroni", 200), states["patroni"], since)
+					out.BootstrapFailed = bootstrapRestoreFailed(dataPaths(locked.DataDir()), states["patroni"], since)
+					if out.BootstrapFailed {
+						out.BootstrapError = "pgBackRest error [032]: invalid option/configuration value"
+					}
+					e.mu.Lock()
+					if out.BootstrapError != "" {
+						e.bootstrapError = out.BootstrapError
+					}
+					out.BootstrapError = e.bootstrapError
+					e.mu.Unlock()
+				}
+			}
 			return nil
 		})
 		if err != nil {

@@ -278,7 +278,7 @@ func backupCommand(ctx context.Context, s pgspec.Spec, p paths, args ...string) 
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/pgbackrest", args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "PGPASSFILE=" + filepath.Join(p.root, "backup.pgpass")}
-	env, err := processCipherEnv(s)
+	env, err := backupCipherEnv(s, p, args)
 	if err != nil {
 		return nil, err
 	}
@@ -789,7 +789,7 @@ func appliedBootstrapGeneration(p paths) int {
 // cleanupRestoreFiles removes source-repository credentials after the durable
 // configuration no longer requests recovery. Future applies cannot recreate them.
 func cleanupRestoreFiles(p paths) error {
-	for _, name := range []string{"pgbackrest-restore.conf", "restore-s3-ca.pem", "bootstrap-restore.sh"} {
+	for _, name := range []string{"pgbackrest-restore.conf", "restore-s3-ca.pem", "bootstrap-restore.sh", "bootstrap-restore-error.json", "bootstrap-restore-error.json.tmp"} {
 		if err := os.Remove(filepath.Join(p.root, name)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

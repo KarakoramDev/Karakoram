@@ -44,6 +44,9 @@ type Runner struct {
 	proxyAdmin        pgspec.Credentials
 	configured        bool
 	watermark         archiveWatermark
+	bootstrapHash     [32]byte
+	bootstrapSince    time.Time
+	bootstrapError    string
 }
 
 func New() *Runner                  { return &Runner{} }
@@ -430,7 +433,13 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 		return nil, err
 	}
 	p := dataPaths(n.DataDir())
+	bootstrapHash := hash(s)
 	e.mu.Lock()
+	if e.bootstrapSince.IsZero() || e.bootstrapHash != bootstrapHash {
+		e.bootstrapHash = bootstrapHash
+		e.bootstrapSince = time.Now()
+		e.bootstrapError = ""
+	}
 	e.current = s
 	e.dir = n.DataDir()
 	e.mu.Unlock()

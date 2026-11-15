@@ -306,6 +306,12 @@ type StatusResponse struct {
 	Role                       string `json:"role"` // primary, replica, standalone, proxy, starting, stopped
 	// Running reports whether PostgreSQL (or ProxySQL) accepts connections.
 	Running bool `json:"running"`
+	// BootstrapError is the bounded, credential-free latest failed-attempt
+	// diagnostic, retained during retries until health or configuration changes.
+	BootstrapError string `json:"bootstrapError,omitempty"`
+	// BootstrapFailed proves a deterministic failure of the current launch.
+	// Retained diagnostics from an older attempt never set this flag.
+	BootstrapFailed bool `json:"bootstrapFailed,omitempty"`
 	// DataRecoveryRequired refuses empty initialization after data loss.
 	DataRecoveryRequired bool `json:"dataRecoveryRequired,omitempty"`
 	// DataMissing is a successful filesystem observation, not a failed SQL

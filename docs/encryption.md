@@ -14,6 +14,13 @@ Encryption at rest protects database volumes, platform snapshots, detached or de
 
 It does not protect a compromised running member: the agent and engine hold plaintext keys and pages in memory, including engine caches. There is **no RAM encryption**. It does not protect against compromise of the control plane together with its stored KMS credential in automatic mode, or a malicious KMS operator. Engine logs can contain query literals. TLS and database authorization remain necessary; see [security](security.md).
 
+pgBackRest repository passphrases are supplied through member process
+environments. After a PostgreSQL restore, the source repository key stays in
+the member's process environment until the next restart. A database superuser
+or a role able to read server files can read that environment; this is within
+the running-member compromise boundary, not protection against SQL
+administrators.
+
 Manual mode relocks when the agent/container loses its in-memory keys, not
 when only the database process restarts under a running unlocked agent. The
 container already holds the key; relocking a database-only restart would add
@@ -189,6 +196,10 @@ Every backup and PITR archive of an encrypted cluster is encrypted; recovery req
 - pgBackRest encrypts PostgreSQL/Supabase repositories and WAL archives; XtraBackup encrypts MySQL/PXC streams and archived binlogs stay encrypted.
 - Supabase database encryption does not encrypt external Supabase Storage objects or every application component's state.
 
+PostgreSQL restore and PITR use the backup's recorded source key, independently
+of the new cluster's active backup key. Keep the source key available throughout
+recovery; new backups use the new cluster's active key.
+
 See [shared backup lifecycle](backups.md), [PostgreSQL](postgres/backups.md) and [MySQL/PXC](mysql/backups.md). Backups left behind without their key material are unrecoverable.
 
 ### Delete encrypted PostgreSQL backups
@@ -241,6 +252,7 @@ Alert on Locked members before a restart wave removes quorum. `EncryptionKeyReac
 | `KMSUnreachable` | Check member and control-plane DNS, HTTPS reachability, CA/name validation, credential expiry and Transit policy. A successful control-plane verify alone does not establish member reachability. |
 | `KeyMismatch` | Check the recorded key identity/KCV and restore provenance with your KMS custodian. Recover the original key/version or correct configuration; never bypass KCV checks or initialize over existing data. |
 | Delegation already redeemed or expired | Check KMS connectivity and clocks. Automatic mode obtains a fresh delegation; manual mode needs a fresh human unlock if its pending grant expired or the control plane restarted. Never reuse or log a wrapping token. |
+| `PatroniFatalException: Failed to bootstrap cluster` | Inspect the create/restore operation's latest redacted native diagnostic and member logs. A proven pgBackRest `[032]` configuration failure fails the operation; other failures remain visible while retrying and clear after recovery. Raw upstream diagnostics are not returned. |
 
 ## Engine limitations
 

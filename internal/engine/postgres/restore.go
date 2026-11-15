@@ -615,7 +615,12 @@ func (p *Core) runRestore(ctx context.Context, rc *engine.Context, op *domain.Op
 	case "primary", "clone-primary":
 		member, observation, err := primary(ctx, rc, s)
 		if err != nil {
-			return backupResult(cp, false), nil
+			if terminal := nativeBootstrapError(cp.Member, observation); terminal != nil {
+				return backupResult(cp, false), terminal
+			}
+			result := backupResult(cp, false)
+			result.Message = nativeBootstrapWait(cp.Member, observation)
+			return result, nil
 		}
 		if clone && (s.BootstrapGeneration <= 0 || observation.BootstrapGeneration != s.BootstrapGeneration) {
 			// An old/empty running primary is not evidence of restored data.
@@ -727,8 +732,17 @@ func (p *Core) runRestore(ctx context.Context, rc *engine.Context, op *domain.Op
 	case "ready":
 		for _, m := range s.data() {
 			st, err := live(ctx, rc, m.Name)
+			if err == nil {
+				if terminal := nativeBootstrapError(m.Name, st); terminal != nil {
+					return backupResult(cp, false), terminal
+				}
+			}
 			if err != nil || !st.Running || (m.Name != cp.Member && s.Topology == "ha" && !st.Streaming) {
-				return backupResult(cp, false), nil
+				result := backupResult(cp, false)
+				if err == nil {
+					result.Message = nativeBootstrapWait(m.Name, st)
+				}
+				return result, nil
 			}
 		}
 		bs.Restore = nil

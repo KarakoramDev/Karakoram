@@ -197,14 +197,28 @@ func primary(ctx context.Context, rc *engine.Context, s *state) (string, pgspec.
 		}
 		return m.Name, st, nil
 	}
+	var failed pgspec.StatusResponse
+	var failure error
 	for _, m := range s.data() {
 		st, err := live(ctx, rc, m.Name)
 		if err != nil {
 			continue
 		}
+		if !st.Running && st.BootstrapError != "" {
+			terminal := nativeBootstrapError(m.Name, st)
+			if failed.BootstrapError == "" || terminal != nil {
+				failed, failure = st, terminal
+			}
+		}
 		if st.Running && (st.Role == "primary" || st.Role == "standalone") {
 			return m.Name, st, nil
 		}
+	}
+	if failure != nil {
+		return "", failed, failure
+	}
+	if failed.BootstrapError != "" {
+		return "", failed, engine.ErrUnavailable
 	}
 	return "", pgspec.StatusResponse{}, engine.ErrUnavailable
 }

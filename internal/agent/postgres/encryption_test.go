@@ -133,27 +133,28 @@ func TestEncryptionRestoreKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(env) != 2 || strings.SplitN(env[0], "=", 2)[1] == strings.SplitN(env[1], "=", 2)[1] || !strings.HasPrefix(env[1], "PGBACKREST_REPO256_CIPHER_PASS=") {
+	if len(env) != 2 || strings.SplitN(env[0], "=", 2)[1] == strings.SplitN(env[1], "=", 2)[1] || !strings.HasPrefix(env[1], "KARAKORAM_RESTORE_CIPHER_PASS=") {
 		t.Fatal("source repository key not isolated")
 	}
-	args, err := restoreArgs(s, dataPaths("/runtime"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	joined := strings.Join(args, " ")
-	for _, want := range []string{"--repo=256", "pg_tde_restore_encrypt %f %p", "archive-get %%f %%p"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("restore missing %q", want)
+	p := dataPaths(t.TempDir())
+	script := strings.Replace(encryptedPgBackRestScript(s, p), `exec /usr/bin/pgbackrest "$@"`, `printf '%s' "$PGBACKREST_REPO1_CIPHER_PASS"`, 1)
+	for _, tc := range []struct {
+		config string
+		key    string
+	}{
+		{"pgbackrest.conf", strings.SplitN(env[0], "=", 2)[1]},
+		{"pgbackrest-restore.conf", strings.SplitN(env[1], "=", 2)[1]},
+	} {
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script, "pgbackrest-child", "--config="+filepath.Join(p.root, tc.config))
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != tc.key {
+			t.Fatalf("%s selected wrong repository key: %v", tc.config, err)
 		}
-	}
-	config := renderRestoreRepository(s.Bootstrap.Restore.Source, dataPaths("/runtime"), "", "postgres")
-	if !strings.Contains(config, "repo256-cipher-type=aes-256-cbc") || strings.Contains(config, "cipher-pass") {
-		t.Fatal("invalid source repository")
-	}
-	s.Bootstrap.Restore.Source.S3.SecretKey = "repo1-value-is-not-an-option"
-	config = renderRestoreRepository(s.Bootstrap.Restore.Source, dataPaths("/runtime"), "", "postgres")
-	if !strings.Contains(config, "repo256-s3-key-secret=repo1-value-is-not-an-option") {
-		t.Fatal("repository indexing corrupted a configuration value")
+		direct, err := backupCipherEnv(s, p, []string{"--config=" + filepath.Join(p.root, tc.config)})
+		if err != nil || strings.SplitN(direct[0], "=", 2)[1] != tc.key {
+			t.Fatalf("%s selected wrong direct-execution key: %v", tc.config, err)
+		}
 	}
 	s.Bootstrap.Restore.Source.EncryptionEntry = ""
 	if _, err = processCipherEnv(s); err == nil {
