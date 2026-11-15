@@ -50,7 +50,7 @@ func (s memberEncryptionSource) MemberEncryption(context.Context, *domain.Cluste
 	return s.config, nil
 }
 
-func TestEveryMemberReceivesEncryptionConfiguration(t *testing.T) {
+func TestOnlyDataMembersReceiveEncryptionConfiguration(t *testing.T) {
 	for _, topology := range []string{"single", "group", "cluster"} {
 		t.Run(topology, func(t *testing.T) {
 			var p *Core
@@ -78,13 +78,24 @@ func TestEveryMemberReceivesEncryptionConfiguration(t *testing.T) {
 				if err := json.Unmarshal(cfg.EngineSpec, &spec); err != nil {
 					t.Fatal(err)
 				}
-				if cfg.Encryption != public || !spec.Encrypted {
-					t.Fatalf("member %s missing encryption configuration", member.Name)
+				if member.Role == "data" {
+					if cfg.Encryption != public || !spec.Encrypted {
+						t.Fatalf("data member %s missing encryption configuration", member.Name)
+					}
+				} else if cfg.Encryption != nil || spec.Encrypted {
+					t.Fatalf("auxiliary member %s received database encryption", member.Name)
 				}
 			}
 			rc.Encryption = nil
-			if _, err := p.MemberConfig(t.Context(), rc, s.Members[0].Name); err == nil {
-				t.Fatal("encrypted cluster accepted without encryption source")
+			for _, member := range s.Members {
+				cfg, err := p.MemberConfig(t.Context(), rc, member.Name)
+				if member.Role == "data" {
+					if err == nil {
+						t.Fatalf("data member %s accepted without encryption source", member.Name)
+					}
+				} else if err != nil || cfg.Encryption != nil {
+					t.Fatalf("proxy %s depends on encryption source: %+v %v", member.Name, cfg.Encryption, err)
+				}
 			}
 		})
 	}

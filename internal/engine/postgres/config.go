@@ -468,7 +468,10 @@ func (p *Core) memberConfig(ctx context.Context, rc *engine.Context, name string
 		configVersion = m.TLSReloadVersion
 	}
 	var encryptionConfig *agentapi.EncryptionConfig
-	if m.Role == "data" && rc.Cluster.Spec.Encryption != nil && rc.Encryption != nil {
+	if m.Role == "data" && rc.Cluster.Spec.Encryption != nil {
+		if rc.Encryption == nil {
+			return agentapi.MemberConfig{}, engine.ErrUnavailable
+		}
 		encryptionConfig, err = rc.Encryption.MemberEncryption(ctx, rc.Cluster)
 		if err != nil {
 			return agentapi.MemberConfig{}, err

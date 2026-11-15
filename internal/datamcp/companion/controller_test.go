@@ -150,6 +150,19 @@ func (f *fixture) converge(t *testing.T) {
 	}
 	t.Fatal("companion did not converge")
 }
+func TestEncryptedDatabaseDoesNotGateCompanion(t *testing.T) {
+	f := setup(t)
+	f.rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "manual"}
+	f.converge(t)
+	cfg, err := MemberConfig(t.Context(), f.rc, Member(f.rc.Cluster.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Role != companionspec.Engine || cfg.Encryption != nil {
+		t.Fatalf("companion received database encryption: %+v", cfg)
+	}
+}
+
 func TestLifecycleRotationDisable(t *testing.T) {
 	f := setup(t)
 	original := string(f.rc.Cluster.Internal)

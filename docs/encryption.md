@@ -271,6 +271,13 @@ seeding; these operations are serialized.
 
 XtraBackup stream encryption hides payloads but **not file/table names or all metadata**, including `xtrabackup_checkpoints` and incremental `.meta` files. Binary logs remain encrypted on disk and in archives; Karakoram decrypts them **in memory** for PITR replay/indexing. The supported encrypted binlog format is **v1**; unknown versions fail closed. Old binlog keys remain accessible as soft-deleted historical broker records because archives can still reference them after rotation.
 
+Only MySQL/PXC data members receive encryption configuration and wait for
+unlock. ProxySQL does not hold database encryption keys and does not need its
+own unlock. The same separation applies to PostgreSQL proxies, stateless
+Supabase components and Data MCP companions; relay transport has no database
+encryption gate. Citus coordinators and workers are database members and both
+receive encryption configuration.
+
 Local `--extra-lsndir` metadata is also plaintext. Binlog archive sidecars expose GTID sets, positions and timestamps, not row data. Restore uses `xbstream -x --decrypt`, with its derived key passed through an inherited pipe rather than written to disk.
 
 ### MongoDB

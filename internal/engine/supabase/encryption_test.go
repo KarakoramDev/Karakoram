@@ -14,6 +14,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/supabase/sbspec"
+	"github.com/KarakoramDev/Karakoram/internal/store"
 )
 
 func TestSupabaseEncryptionVersion(t *testing.T) {
@@ -55,6 +56,19 @@ var _ engine.EncryptionRotator = (*Provider)(nil)
 
 func TestStatelessComponentsDoNotReceiveEncryption(t *testing.T) {
 	p, rc, _ := setupProvider(t)
+	for _, preset := range p.Describe().Presets {
+		if preset.Name == "full" {
+			rc.Cluster.Spec.Components = preset.Components
+		}
+	}
+	if err := rc.Store.(*store.Store).CreateBackupStorage(t.Context(), &domain.BackupStorage{
+		Name: "objects", Namespace: rc.Cluster.Namespace, Type: "s3", EndpointURL: "https://objects.example.test",
+		Bucket: "objects", Region: "test", VerifyTLS: true,
+		Credentials: domain.StorageCredentials{AccessKeyID: "access", SecretAccessKey: "secret"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rc.Cluster.Spec.EngineOptions = json.RawMessage(`{"storage":{"backendStorage":"objects"}}`)
 	convergeProvider(t, p, rc)
 	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
 	rc.Encryption = unavailableStatelessEncryptionSource{}
@@ -90,6 +104,32 @@ func TestStatelessComponentsDoNotReceiveEncryption(t *testing.T) {
 		config, err = p.MemberConfig(t.Context(), rc, member.Name)
 		if err != nil || config.Encryption != nil {
 			t.Fatalf("cached stateless config retained encryption: %+v %v", config.Encryption, err)
+		}
+	}
+}
+
+type databaseEncryptionSource struct{}
+
+func (databaseEncryptionSource) MemberEncryption(context.Context, *domain.Cluster) (*agentapi.EncryptionConfig, error) {
+	return &agentapi.EncryptionConfig{Active: "database-entry"}, nil
+}
+
+func TestDatabaseMembersReceiveEncryption(t *testing.T) {
+	p, rc, _ := setupProvider(t)
+	convergeProvider(t, p, rc)
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "manual"}
+	rc.Encryption = databaseEncryptionSource{}
+	members := p.Core.DataMembers(rc.Cluster)
+	if len(members) == 0 {
+		t.Fatal("fixture has no database members")
+	}
+	for _, name := range members {
+		cfg, err := p.MemberConfig(t.Context(), rc, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Role != "data" || cfg.Encryption == nil || cfg.Encryption.Active != "database-entry" {
+			t.Fatalf("database member %s omitted encryption: %+v", name, cfg.Encryption)
 		}
 	}
 }

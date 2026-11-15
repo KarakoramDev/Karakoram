@@ -80,12 +80,20 @@ func TestStatusEncryptionFencesNativeOnline(t *testing.T) {
 				p, rc, b = setup(t, topology)
 			}
 			converge(t, p, rc, b)
+			members, err := load(rc.Cluster)
+			if err != nil {
+				t.Fatal(err)
+			}
 			base := b.action
 			var report *agentapi.EncryptionStatus
 			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
 				if r.URL.Path == "/v1/status" {
+					memberReport := report
+					if member := members.find(name); member != nil && member.Role != "data" {
+						memberReport = nil
+					}
 					json.NewEncoder(w).Encode(agentapi.Status{
-						Agent: b.agentBuild, ConfigVersion: b.applied[name], Encryption: report,
+						Agent: b.agentBuild, ConfigVersion: b.applied[name], Encryption: memberReport,
 						MySQLRestoreCertification: true,
 						Processes:                 map[string]agentapi.ProcessStatus{"mysqld": {PID: 1}, "proxysql": {PID: 1}},
 					})
@@ -122,7 +130,8 @@ func TestStatusEncryptionFencesNativeOnline(t *testing.T) {
 						t.Fatal("missing writer condition")
 					}
 					for _, member := range status.Members {
-						if member.Health != ready || !member.Agent.Healthy {
+						memberReady := ready || member.Role == "proxy"
+						if member.Health != memberReady || !member.Agent.Healthy {
 							t.Fatalf("native ONLINE bypassed encryption fence: %+v", member)
 						}
 					}

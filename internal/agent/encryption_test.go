@@ -74,6 +74,41 @@ func awaitEncryption(t *testing.T, m *memberEncryption, state string) {
 	}
 	t.Fatalf("state = %s, want %s", m.snapshot().State, state)
 }
+
+func TestAuxiliaryConfigurationDoesNotArmEncryptionGate(t *testing.T) {
+	for _, role := range []string{"proxy", "auth", "rest", "realtime", "storage", "gateway", "meta", "studio", "functions", "pooler", "analytics", "datamcp"} {
+		t.Run(role, func(t *testing.T) {
+			a := &nodeAgent{}
+			a.ensureEncryption(agentapi.MemberConfig{Role: role})
+			if a.Encryption() != nil {
+				t.Fatal("auxiliary configuration armed encryption runtime")
+			}
+			if err := a.encryptionGate(); err != nil {
+				t.Fatalf("auxiliary process blocked on database unlock: %v", err)
+			}
+		})
+	}
+}
+
+func TestProxyDiscardsLegacyEncryptionGate(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	old := &memberEncryption{cancel: cancel, status: agentapi.EncryptionStatus{State: encryption.StateLocked}}
+	a := &nodeAgent{encryption: old, sup: &supervisor{encryptionBlocked: true}}
+	// Both an old cached encrypted config and the corrected fresh config must
+	// avoid creating an unlock dependency for a proxy.
+	a.ensureEncryption(agentapi.MemberConfig{Role: "proxy", Encryption: &agentapi.EncryptionConfig{Mode: "manual"}})
+	if ctx.Err() == nil || a.Encryption() != nil || a.encryptionGate() != nil || a.sup.encryptionBlocked || !a.encryptionRecovery {
+		t.Fatal("legacy proxy encryption gate was not retired")
+	}
+	a.suspendEncryptionEngines(old)
+	if a.sup.encryptionBlocked {
+		t.Fatal("retired encryption worker suspended corrected proxy")
+	}
+	a.ensureEncryption(agentapi.MemberConfig{Role: "proxy"})
+	if a.encryptionGate() != nil {
+		t.Fatal("corrected proxy configuration armed encryption gate")
+	}
+}
 func TestEncryptionUnlockLoadAndStore(t *testing.T) {
 	root := bytes.Repeat([]byte{0x71}, 32)
 	key, _ := encryption.Derive(root, "cluster-fixture", encryption.PurposeKV)
@@ -561,7 +596,7 @@ func TestEncryptionBrokerFailureReappliesAfterUnlock(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			m.cancel = cancel
-			m.stopEngines = a.suspendEncryptionEngines
+			m.stopEngines = func() { a.suspendEncryptionEngines(m) }
 			a.encryption, a.encryptionWake = m, make(chan struct{}, 1)
 			m.wake = func() { a.encryptionWake <- struct{}{} }
 			c.Encryption = &m.cfg
@@ -697,7 +732,7 @@ func TestEncryptionRecoveryRunsNativeApplyForTombstoneOnlyChange(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			m.cancel = cancel
-			m.stopEngines = a.suspendEncryptionEngines
+			m.stopEngines = func() { a.suspendEncryptionEngines(m) }
 			a.encryption, a.encryptionWake = m, make(chan struct{}, 1)
 			m.wake = func() { a.encryptionWake <- struct{}{} }
 			c.Encryption, c.ConfigVersion = &m.cfg, 1

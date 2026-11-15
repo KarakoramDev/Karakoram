@@ -179,7 +179,7 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 		// Fence after all native health assignments, including missing/unknown
 		// encryption reports from older or restarting agents.
 		engine.ApplyAgentEncryption(&member, o.agent.Encryption)
-		encryptionReady := rc.Cluster.Spec.Encryption == nil || member.Agent.Encryption == encryption.StateUnlocked
+		encryptionReady := m.Role != "data" || rc.Cluster.Spec.Encryption == nil || member.Agent.Encryption == encryption.StateUnlocked
 		if !encryptionReady {
 			member.Health = false
 		}

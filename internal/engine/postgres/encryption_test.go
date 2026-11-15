@@ -101,6 +101,17 @@ func TestEncryptedMemberConfigurationAndPackages(t *testing.T) {
 					t.Fatal("encrypted member would install an unsafe pgBackRest version")
 				}
 			}
+			rc.Encryption = nil
+			for _, member := range s.Members {
+				cfg, err := p.MemberConfig(t.Context(), rc, member.Name)
+				if member.Role == "data" {
+					if !errors.Is(err, engine.ErrUnavailable) {
+						t.Fatalf("data member %s accepted without encryption source: %v", member.Name, err)
+					}
+				} else if err != nil || cfg.Encryption != nil {
+					t.Fatalf("proxy %s depends on encryption source: %+v %v", member.Name, cfg.Encryption, err)
+				}
+			}
 			rc.Cluster.Spec.Encryption = nil
 			runtime, err := p.runtimeSpec(rc, s.data()[0])
 			if err != nil {
@@ -150,6 +161,7 @@ func TestEncryptedDistributedMemberConfigurations(t *testing.T) {
 	s := converge(t, p, rc)
 	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
 	rc.Encryption = postgresEncryptionSource{}
+	groups := map[int]bool{}
 	for _, member := range s.Members {
 		cfg, err := p.MemberConfig(t.Context(), rc, member.Name)
 		if err != nil {
@@ -161,9 +173,13 @@ func TestEncryptedDistributedMemberConfigurations(t *testing.T) {
 			}
 			continue
 		}
+		groups[member.Group] = true
 		if cfg.Encryption == nil || cfg.Encryption.Active != "entry-1" {
 			t.Fatalf("distributed member %s omitted encryption", member.Name)
 		}
+	}
+	if !groups[0] || !groups[1] {
+		t.Fatal("fixture must cover encrypted Citus coordinator and worker")
 	}
 }
 

@@ -63,8 +63,23 @@ func (a *nodeAgent) encryptionGate() error {
 	return nil
 }
 
-// Called under applyMu. Encryption is immutable for a member's lifetime.
+// Called under applyMu. Data-member encryption is immutable for its lifetime.
 func (a *nodeAgent) ensureEncryption(c agentapi.MemberConfig) {
+	if c.Role == "proxy" {
+		// Older control planes attached database encryption to ProxySQL too.
+		// Retire that runtime without waiting under applyMu: its shutdown
+		// callback also takes applyMu and must not stop the corrected proxy.
+		a.mu.Lock()
+		old := a.encryption
+		a.encryption = nil
+		a.mu.Unlock()
+		if old != nil {
+			old.cancel()
+			a.sup.resumeEncryption()
+			a.encryptionRecovery = true
+		}
+		return
+	}
 	if c.Encryption == nil {
 		return
 	}
@@ -79,7 +94,7 @@ func (a *nodeAgent) ensureEncryption(c agentapi.MemberConfig) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	m := &memberEncryption{cfg: *c.Encryption, client: a.client, dir: filepath.Join(a.o.DataDir, encryption.BrokerDir), cancel: cancel, done: make(chan struct{}), status: agentapi.EncryptionStatus{Session: encryptionSession, State: encryption.StateLocked, Since: time.Now()}}
-	m.stopEngines = a.suspendEncryptionEngines
+	m.stopEngines = func() { a.suspendEncryptionEngines(m) }
 	m.wake = func() {
 		select {
 		case a.encryptionWake <- struct{}{}:
@@ -93,10 +108,14 @@ func (a *nodeAgent) ensureEncryption(c agentapi.MemberConfig) {
 // Serialize suspension with applies and operator controls. Retain the accepted
 // config even when no apply was pending, so a later unlock rebuilds credentials
 // and process intent without requiring a changed control-plane config.
-func (a *nodeAgent) suspendEncryptionEngines() {
+func (a *nodeAgent) suspendEncryptionEngines(m *memberEncryption) {
 	_ = a.applyMu.LockContext(context.Background())
 	defer a.applyMu.Unlock()
 	a.mu.RLock()
+	if a.encryption != m {
+		a.mu.RUnlock()
+		return
+	}
 	pending := a.applyRetry != nil
 	a.mu.RUnlock()
 	if !pending {

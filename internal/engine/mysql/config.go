@@ -167,7 +167,7 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 	}
 	o.Parameters = memberParameters(m, o.Parameters)
 	sp := myspec.Spec{Member: name, Role: m.Role, Topology: s.Topology, Ordinal: m.Index, Version: version, ServerDir: serverDir, XtraBackupDir: backupDir, BufferPoolBytes: buffer, MaxConnections: 200, Parameters: o.Parameters, CAPEM: get("tls/ca.crt"), ServerCert: cert("servers"), Superuser: credential("root"), Agent: credential("kk_agent"), Replication: credential("kk_repl"), Monitor: credential("kk_monitor"), BackupUser: credential("kk_backup"), AllowInitialize: m.Role == "data" && !m.Initialized && !m.CloneReplacesData && !s.Formation.reforming()}
-	sp.Encrypted = rc.Cluster.Spec.Encryption != nil
+	sp.Encrypted = m.Role == "data" && rc.Cluster.Spec.Encryption != nil
 	sp.ListenHost = mysqlListenHost(rc)
 	sp.SlowShutdown = m.SlowShutdown
 	sp.Admin = credential("admin")
@@ -294,7 +294,7 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 		return agentapi.MemberConfig{}, err
 	}
 	var memberEncryption *agentapi.EncryptionConfig
-	if rc.Cluster.Spec.Encryption != nil {
+	if m.Role == "data" && rc.Cluster.Spec.Encryption != nil {
 		if rc.Encryption == nil {
 			return agentapi.MemberConfig{}, engine.Invalid("encryption configuration source unavailable")
 		}
