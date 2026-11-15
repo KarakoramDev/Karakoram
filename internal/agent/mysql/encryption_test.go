@@ -54,6 +54,30 @@ func TestEncryptionRendering(t *testing.T) {
 	}
 }
 
+func TestTempFileConfigurationBoundary(t *testing.T) {
+	s := coreTestSpec()
+	s.Encrypted = true
+	s.Parameters = map[string]string{"encrypt_tmp_files": "OFF", "innodb_temp_tablespace_encrypt": "OFF"}
+	text := renderConfig(s, dataPaths(t.TempDir()))
+	for _, name := range []string{"encrypt_tmp_files", "innodb_temp_tablespace_encrypt"} {
+		if !strings.Contains(text, "\n"+name+"=\"ON\"\n") {
+			t.Fatalf("encrypted render did not protect %s", name)
+		}
+	}
+	// Memory-mapped TempTable storage bypasses the encrypted filesort I/O
+	// path. Keep its enabling knobs and arbitrary scratch paths unsupported.
+	for _, name := range []string{"temptable_max_mmap", "temptable_use_mmap", "tmpdir", "innodb_tmpdir", "general_log"} {
+		if err := myspec.ValidateParameters(map[string]string{name: "1"}); err == nil {
+			t.Fatalf("accepted unsupported temporary/log parameter %s", name)
+		}
+	}
+	// Slow-query logging is deliberately supported, with plaintext exposure
+	// documented rather than silently removing an operator diagnostic.
+	if err := myspec.ValidateParameters(map[string]string{"slow_query_log": "ON"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestArtifactLocalKeyringConfigRewritesToken(t *testing.T) {
 	s := coreTestSpec()
 	s.Encrypted = true

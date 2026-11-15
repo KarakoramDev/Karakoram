@@ -44,9 +44,18 @@ available for recovery and migration, not renewed community security support.
 ## Encryption at rest
 
 New MySQL/PXC **8.4** clusters support immutable `spec.encryption`; 8.0 rejects it.
-Native keyring encryption covers InnoDB data, redo/undo, binlogs and temporary
-files; PXC additionally encrypts Galera caches. Backup payloads and PITR archives
-are encrypted, but file/table names and some backup metadata remain visible.
+Native keyring encryption covers InnoDB data, redo/undo, binlogs, filesort spills
+and InnoDB session/global temporary tablespaces; PXC additionally encrypts Galera
+caches (a Percona 8.4 tech preview). The customer `admin` account can relax
+encryption settings at runtime until the next restart; see
+[encryption](../encryption.md#mysql-and-pxc).
+[Percona's temporary-file switches](https://docs.percona.com/percona-server/8.4/encrypt-temporary-files.html)
+do not encrypt every file in `tmpdir`. TempTable mmap overflow is disabled by
+default and its enabling parameters are unsupported; slow/general logs,
+CSV/MyISAM data, external input/export files and arbitrary SST helper/staging
+output are not covered. Slow-query logging remains available and can expose
+query values. Backup payloads and PITR archives are encrypted, but file/table
+names and some backup metadata remain visible.
 Karakoram decrypts supported v1 binlogs in memory for replay and rejects unknown
 versions. Old keys remain retained for historical archives.
 

@@ -266,6 +266,8 @@ their own files are not covered by database encryption.
 
 First initialization uses a private socket-only postmaster to install `pg_tde` in `postgres`, `template1` and `template0` and create server/default principal keys, then stops it. The first public start already encrypts WAL; bootstrap WAL contains only catalog/key-setup records, not user data. New databases inherit `tde_heap`, and `pg_tde.enforce_encryption` rejects plain heap tables.
 
+The revealed `postgres` superuser can relax `pg_tde.enforce_encryption` or create tables with the plain `heap` access method; such tables stay unencrypted until rewritten with `tde_heap`. Karakoram does not yet report this runtime relaxation; as stated in the threat model, encryption at rest is not protection against SQL administrators.
+
 Only a durable pending marker from an interrupted local `initdb` attempt
 authorizes resuming the private socket-only encryption bootstrap SQL against
 existing `PGDATA`. A separate durable success receipt confirms completion;
@@ -292,6 +294,61 @@ lost managed physical slots during normal slot reconciliation when they are
 eligible for removal (not paused or ignored).
 
 ### MySQL and PXC
+
+Percona 8.4 data members force `encrypt_tmp_files=ON`,
+`innodb_temp_tablespace_encrypt=ON` and
+`innodb_encrypt_online_alter_logs=ON`, together with the other encryption
+settings; cluster `parameters` cannot override them. The customer `admin`
+account keeps its global-variable and table-encryption privileges: it can
+relax these settings at runtime (`SET GLOBAL`, until the next database restart)
+or create `ENCRYPTION='N'` tables, and anything written meanwhile stays
+plaintext on disk; objects created with `ENCRYPTION='N'` stay unencrypted
+until rebuilt. Karakoram does not yet report such runtime relaxation. As stated
+in the threat model, encryption at rest is not protection against SQL
+administrators.
+
+PXC encrypts the Galera write-set cache (`gcache.encryption`) and its on-disk
+allocator pages (`allocator.disk_pages_encryption`); Percona labels both a
+[tech preview](https://docs.percona.com/percona-xtradb-cluster/8.4/gcache-write-set-cache-encryption.html)
+in 8.4. Evaluate them accordingly before relying on PXC encryption in
+production.
+
+[Percona's temporary-file encryption](https://docs.percona.com/percona-server/8.4/encrypt-temporary-files.html)
+covers filesort spill files, session temporary tablespaces (`#innodb_temp/*.ibt`,
+including explicit InnoDB temporary tables and internal on-disk InnoDB tables),
+and the global temporary tablespace (`ibtmp1`, including temporary undo).
+Native coverage scans open, already-unlinked filesort descriptors while a
+result is backpressured, and session/global temporary tablespaces; identical
+unencrypted controls must expose the marker for both workloads.
+
+Karakoram does not set `tmpdir` or `innodb_tmpdir`: the server uses its native
+[temporary-directory defaults](https://dev.mysql.com/doc/refman/8.4/en/temporary-files.html)
+(`tmpdir` is normally `/tmp` inside the container, not the data volume;
+unset [`innodb_tmpdir`](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_tmpdir)
+falls back to `tmpdir` for online DDL scratch).
+A data-volume-only scan therefore does not inspect every spill file.
+
+Encryption is not a blanket guarantee for arbitrary files in that directory:
+
+- **TempTable memory-mapped overflow is not encrypted** by `encrypt_tmp_files`:
+  its [allocator writes directly through a shared mapping](https://github.com/percona/percona-server/blob/8.4/storage/temptable/include/temptable/memutils.h).
+  MySQL 8.4 [disables mmap overflow by default](https://dev.mysql.com/doc/refman/8.4/en/internal-temporary-tables.html);
+  `temptable_max_mmap` and `temptable_use_mmap` are already excluded from
+  Karakoram's parameter allowlist. Do not enable them through privileged SQL.
+- **Slow/general/error logs and diagnostics can contain plaintext SQL or
+  values**. The [slow log](https://dev.mysql.com/doc/refman/8.4/en/slow-query-log.html)
+  and [general log](https://dev.mysql.com/doc/refman/8.4/en/query-log.html)
+  record statements, not encrypted engine pages. Slow-query logging remains
+  an allowed operator diagnostic: this exposure is documented rather than
+  disabling it. `general_log` is not an admitted parameter.
+- **External input/export files, CSV/MyISAM tables, and arbitrary SST staging
+  or helper output are not covered by the temporary-file switches**;
+  table encryption is an [InnoDB feature](https://dev.mysql.com/doc/refman/8.4/en/innodb-data-encryption.html),
+  not whole-filesystem encryption.
+  `secure_file_priv=NULL` blocks server-side file import/export; client-side
+  files and helper logs still need separate filesystem protection.
+  Do not treat encrypted XtraBackup payloads as encryption of every staging
+  file or metadata file. Only the engine file classes listed above are covered.
 
 XtraBackup stream encryption hides payloads but **not file/table names or all metadata**, including `xtrabackup_checkpoints` and incremental `.meta` files. Binary logs remain encrypted on disk and in archives; Karakoram decrypts them **in memory** for PITR replay/indexing. The supported encrypted binlog format is **v1**; unknown versions fail closed. Old binlog keys remain accessible as soft-deleted historical broker records because archives can still reference them after rotation.
 
