@@ -119,7 +119,7 @@ func wrapTDE(command, wrapper string) string {
 // when the child starts, without persisting any passphrase or restarting PG.
 func encryptedPgBackRestScript(s pgspec.Spec, p paths) string {
 	var script strings.Builder
-	script.WriteString("#!/bin/sh\nset -eu\n: \"${PGBACKREST_REPO1_CIPHER_PASS:?backup encryption key unavailable}\"\n")
+	script.WriteString("#!/bin/sh\nset -eu\nexport TZ=UTC\n: \"${PGBACKREST_REPO1_CIPHER_PASS:?backup encryption key unavailable}\"\n")
 	if s.Bootstrap != nil && s.Bootstrap.Restore != nil {
 		script.WriteString("for arg do\ncase \"$arg\" in\n")
 		script.WriteString(shellQuote("--config=" + filepath.Join(p.root, "pgbackrest-restore.conf")))
@@ -306,28 +306,52 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"for arg in \"$@\"; do\n" +
 		"  if [ \"$next\" = target ]; then target=$arg; next=''; continue; fi\n" +
 		"  if [ \"$next\" = dsn ]; then dsn=$arg; next=''; continue; fi\n" +
+		"  if [ \"$next\" = value ]; then next=''; continue; fi\n" +
 		"  case \"$arg\" in\n" +
 		"    --pgdata=*|--target-pgdata=*) target=${arg#*=} ;;\n" +
 		"    --pgdata|--target-pgdata|-D) next=target ;;\n" +
 		"    --dbname=*) dsn=${arg#*=} ;;\n" +
 		"    --dbname|-d) next=dsn ;;\n" +
-		"  esac\n" +
+		"    -D?*) target=${arg#-D} ;;\n" +
+		"    -d?*) dsn=${arg#-d} ;;\n"
+	if tool == "pg_tde_basebackup" {
+		script += "    -F|--format|-i|--incremental|-r|--max-rate|-t|--target|-T|--tablespace-mapping|--waldir|-Z|--compress|-c|--checkpoint|-l|--label|-S|--slot|--manifest-checksums|--sync-method|-h|--host|-p|--port|-s|--status-interval|-U|--username|-X|--wal-method|--xlog-method) next=value ;;\n"
+	}
+	script += "  esac\n" +
 		"done\n" +
 		"if [ -n \"$target\" ]; then mkdir -p \"$target\"; cd \"$target\"; fi\n"
 	binary := shellQuote(filepath.Join(s.BinDir, tool))
 	if tool != "pg_tde_basebackup" {
 		return script + "exec " + binary + " \"$@\"\n"
 	}
-	// Keep the exporting session (and its shared rotation lock) alive until
-	// native seeding finishes. Only opaque engine metadata is staged on disk.
+	// The session owns a temporary physical slot as well as the rotation lock:
+	// fetched WAL must survive checkpoints throughout even a slow base backup.
+	// Session exit drops the slot on success, failure and process-group teardown.
 	script += "if [ -z \"$target\" ]; then exec " + binary + " \"$@\"; fi\n" +
+		// Normalize rather than relying on getopt's ordering of duplicate options.
+		"remaining=$#\nwhile [ \"$remaining\" -gt 0 ]; do\n" +
+		"  arg=$1; shift; remaining=$((remaining - 1))\n" +
+		"  case \"$arg\" in\n" +
+		"    -D|--pgdata|-F|--format|-i|--incremental|-r|--max-rate|-t|--target|-T|--tablespace-mapping|--waldir|-Z|--compress|-c|--checkpoint|-l|--label|-S|--slot|--manifest-checksums|--sync-method|-d|--dbname|-h|--host|-p|--port|-s|--status-interval|-U|--username)\n" +
+		"      set -- \"$@\" \"$arg\"\n" +
+		"      if [ \"$remaining\" -gt 0 ]; then arg=$1; shift; remaining=$((remaining - 1)); set -- \"$@\" \"$arg\"; fi ;;\n" +
+		"    -X|--wal-method|--xlog-method)\n" +
+		"      if [ \"$remaining\" -eq 0 ]; then printf '%s\\n' 'encrypted seed: missing WAL method' >&2; exit 1; fi\n" +
+		"      shift; remaining=$((remaining - 1)) ;;\n" +
+		"    -X*|--wal-method=*|--xlog-method=*) ;;\n" +
+		"    -E*|--encrypt-wal|--encrypt-wal=*)\n" +
+		"      printf '%s\\n' 'encrypted seed requires fetched native WAL, not stream encryption' >&2; exit 1 ;;\n" +
+		"    *) set -- \"$@\" \"$arg\" ;;\n" +
+		"  esac\n" +
+		"done\nset -- \"$@\" --wal-method=fetch\n" +
 		encryptionClearPendingScript(p) +
 		"work=$(mktemp -d)\nsession=''\n" +
 		"trap 'if [ -n \"$session\" ]; then kill \"$session\" 2>/dev/null || :; wait \"$session\" 2>/dev/null || :; fi; rm -rf -- \"$work\"' EXIT HUP INT TERM\n" +
 		"mkfifo \"$work/in\"\n" +
 		shellQuote(filepath.Join(s.BinDir, "psql")) + " -XqAt -F '|' -v ON_ERROR_STOP=1 --dbname=\"$dsn dbname=postgres replication=false\" < \"$work/in\" > /dev/null 2>/dev/null &\n" +
 		"session=$!\nexec 3>\"$work/in\"\n" +
-		"printf '%s\\n' " + shellQuote(fmt.Sprintf("SELECT pg_catalog.pg_advisory_lock_shared(%d);", encryptionBackupLock)) + " \"\\\\o $work/files\" " +
+		"printf '%s\\n' " + shellQuote(fmt.Sprintf("SELECT pg_catalog.pg_advisory_lock_shared(%d);", encryptionBackupLock)) + " " +
+		shellQuote("SELECT pg_catalog.pg_create_physical_replication_slot('kk_seed_' || pg_catalog.pg_backend_pid()::text, true, true);") + " \"\\\\o $work/files\" " +
 		shellQuote("SELECT name, data FROM _karakoram.tde_bootstrap_files();") + " '\\o' \"\\\\! touch $work/ready\" >&3\n" +
 		"while [ ! -f \"$work/ready\" ]; do\n" +
 		"  if ! kill -0 \"$session\" 2>/dev/null; then printf '%s\\n' 'encrypted replica metadata unavailable' >&2; exit 1; fi\n" +
@@ -338,7 +362,14 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"  case \"$name\" in 1663_keys|1664_providers|wal_keys|keys_version) ;; *) exit 1 ;; esac\n" +
 		"  printf '%s' \"$data\" | base64 --decode > \"pg_tde/$name\"\n" +
 		"done < \"$work/files\"\n" +
-		binary + " \"$@\"\n" +
+		// Require native evidence too: fetch reports WAL start/end, but never
+		// launches the background WAL receiver used by stream. Text changes on a
+		// native upgrade fail closed instead of silently changing seed semantics.
+		"if LC_ALL=C " + binary + " \"$@\" --verbose > \"$work/native.log\" 2>&1; then\n" +
+		"  cat \"$work/native.log\"\nelse\n  rc=$?; cat \"$work/native.log\"; exit \"$rc\"\nfi\n" +
+		"if ! grep -q 'write-ahead log start point:' \"$work/native.log\" || ! grep -q 'write-ahead log end point:' \"$work/native.log\" || ! grep -q 'base backup completed' \"$work/native.log\" || grep -q 'background WAL receiver\\|finish streaming' \"$work/native.log\"; then\n" +
+		"  printf '%s\\n' 'encrypted replica seed did not verify fetched native WAL; refusing seed completion' >&2; exit 1\n" +
+		"fi\nprintf '%s\\n' 'encrypted replica seed verified WAL method: fetch' >&2\n" +
 		"exec 3>&-\nwait \"$session\"\nsession=''\nrm -rf -- \"$work\"\ntrap - EXIT HUP INT TERM\n" +
 		encryptionReceiptScript(p)
 	return script

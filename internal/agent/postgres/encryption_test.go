@@ -89,10 +89,13 @@ func TestEncryptionRendering(t *testing.T) {
 				if err = yaml.Unmarshal([]byte(rendered), &document); err != nil {
 					t.Fatal(err)
 				}
-				for _, want := range []string{"pg_basebackup: /runtime/karakoram/postgres/pg_tde_basebackup", "pg_rewind: /runtime/karakoram/postgres/pg_tde_rewind", "encrypt-wal: aes_256", "archive-get %%f %%p"} {
+				for _, want := range []string{"pg_basebackup: /runtime/karakoram/postgres/pg_tde_basebackup", "pg_rewind: /runtime/karakoram/postgres/pg_tde_rewind", "archive-get %%f %%p"} {
 					if !strings.Contains(rendered, want) {
 						t.Errorf("missing Patroni %q", want)
 					}
+				}
+				if strings.Contains(rendered, "encrypt-wal:") {
+					t.Fatal("stream-only WAL encryption option bypasses fetched native WAL")
 				}
 				guard := renderInitDBGuard(s, p)
 				if strings.Contains(guard, "exec '/usr/lib/postgresql/17/bin/initdb'") || !strings.Contains(guard, "bootstrap-encryption.sh") {
@@ -665,4 +668,138 @@ func TestEncryptedBootstrapLockNotInherited(t *testing.T) {
 		t.Fatalf("native child retained the bootstrap lock: %v", err)
 	}
 	unlock()
+}
+
+func TestEncryptedPhysicalSeedFetchRetainsWAL(t *testing.T) {
+	script := encryptionToolScript(encryptedSpec(), dataPaths("/runtime"), "pg_tde_basebackup")
+	slot := strings.Index(script, "pg_create_physical_replication_slot")
+	export := strings.Index(script, "SELECT name, data FROM _karakoram.tde_bootstrap_files()")
+	native := strings.Index(script, "if LC_ALL=C ")
+	if slot < 0 || export <= slot || native <= export || !strings.Contains(script, "true, true") || !strings.Contains(script, "set -- \"$@\" --wal-method=fetch") {
+		t.Fatal("fetched WAL must be protected before metadata export and native seeding")
+	}
+	if !strings.Contains(script, "encrypted seed requires fetched native WAL, not stream encryption") {
+		t.Fatal("fetch must reject streamed-WAL encryption")
+	}
+	if !strings.Contains(script, "kill \"$session\"") || !strings.Contains(script, "wait \"$session\"") {
+		t.Fatal("seed failure must close the temporary-slot session")
+	}
+}
+
+func TestEncryptedSeedNormalizesAndVerifiesWALMethod(t *testing.T) {
+	type seedCase struct {
+		name, proof string
+		extra       []string
+		success     bool
+		rejected    bool
+		compact     bool
+	}
+	cases := []seedCase{
+		{name: "fetch", proof: "fetch", success: true},
+		{name: "compact-target-and-dsn", proof: "fetch", success: true, compact: true},
+		{name: "native-stream-regression", proof: "stream"},
+		{name: "missing-native-proof", proof: "none"},
+		{name: "stream-encryption-option", proof: "fetch", extra: []string{"--encrypt-wal=aes_256"}, rejected: true},
+		{name: "stream-encryption-separate", proof: "fetch", extra: []string{"--encrypt-wal", "aes_256"}, rejected: true},
+		{name: "stream-encryption-short", proof: "fetch", extra: []string{"-E", "aes_256"}, rejected: true},
+		{name: "stream-encryption-compact", proof: "fetch", extra: []string{"-Eaes_256"}, rejected: true},
+	}
+	// These are the required-value options from the pinned native --help.
+	// A value that resembles a WAL option must remain an opaque argument.
+	for _, option := range []string{
+		"-D", "--pgdata", "-F", "--format", "-i", "--incremental",
+		"-r", "--max-rate", "-t", "--target", "-T", "--tablespace-mapping",
+		"--waldir", "-Z", "--compress", "-c", "--checkpoint", "-l", "--label",
+		"-S", "--slot", "--manifest-checksums", "--sync-method", "-d", "--dbname",
+		"-h", "--host", "-p", "--port", "-s", "--status-interval", "-U", "--username",
+	} {
+		cases = append(cases, seedCase{name: option + "-separate-value", proof: "fetch", extra: []string{option, "-Xstream"}, success: true})
+		if strings.HasPrefix(option, "--") {
+			cases = append(cases, seedCase{name: option + "-equals-value", proof: "fetch", extra: []string{option + "=-Xstream"}, success: true})
+		} else {
+			cases = append(cases, seedCase{name: option + "-compact-value", proof: "fetch", extra: []string{option + "-Xstream"}, success: true})
+		}
+	}
+	for _, value := range []string{"-Eaes_256", "--encrypt-wal=aes_256", "--wal-method=stream", "--pgdata=opaque", "--dbname=opaque"} {
+		cases = append(cases, seedCase{name: "label-value-" + value, proof: "fetch", extra: []string{"--label", value}, success: true})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := dataPaths(t.TempDir())
+			s := encryptedSpec()
+			s.BinDir = filepath.Join(p.root, "bin")
+			if err := os.MkdirAll(s.BinDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name, body string) {
+				t.Helper()
+				if err := os.WriteFile(name, []byte(body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(s.BinDir, "psql"), `#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  case "$line" in
+    '\o '*) file=${line#* }; : >"$file" ;;
+    '\! touch '*) touch "${line#*touch }" ;;
+  esac
+done
+`)
+			write(filepath.Join(s.BinDir, "pg_tde_basebackup"), `#!/bin/sh
+set -eu
+printf '%s\n' "$@" >"$KK_NATIVE_SEED_ARGS"
+if [ "$KK_NATIVE_SEED_PROOF" != none ]; then
+  printf '%s\n' 'write-ahead log start point: 0/1000028' 'write-ahead log end point: 0/1000100'
+fi
+if [ "$KK_NATIVE_SEED_PROOF" = stream ]; then
+  printf '%s\n' 'starting background WAL receiver'
+fi
+printf '%s\n' 'base backup completed'
+`)
+			wrapper := filepath.Join(p.root, "seed")
+			write(wrapper, encryptionToolScript(s, p, "pg_tde_basebackup"))
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			preserved := []string{"--pgdata=" + p.pgdata, "--dbname=host=synthetic user=replication", "--checkpoint=fast"}
+			if tc.compact {
+				preserved[0] = "-D" + p.pgdata
+				preserved[1] = "-dhost=synthetic user=replication"
+			}
+			args := append([]string{}, preserved...)
+			args = append(args, "-X", "stream", "--wal-method=none", "--xlog-method", "stream", "-Xstream", "--xlog-method=none", "--wal-method", "stream")
+			args = append(args, tc.extra...)
+			// Restore a usable target after exercising arbitrary target values.
+			if !tc.compact {
+				args = append(args, "--pgdata="+p.pgdata)
+			}
+			cmd := exec.CommandContext(ctx, wrapper, args...)
+			argvFile := filepath.Join(p.root, "native-args")
+			cmd.Env = append(os.Environ(), "KK_NATIVE_SEED_ARGS="+argvFile, "KK_NATIVE_SEED_PROOF="+tc.proof)
+			output, err := cmd.CombinedOutput()
+			if (err == nil) != tc.success {
+				t.Fatalf("seed success=%v want=%v: %v\n%s", err == nil, tc.success, err, output)
+			}
+			if raw, err := os.ReadFile(argvFile); err == nil {
+				expected := append([]string{}, preserved...)
+				expected = append(expected, tc.extra...)
+				if !tc.compact {
+					expected = append(expected, "--pgdata="+p.pgdata)
+				}
+				expected = append(expected, "--wal-method=fetch", "--verbose")
+				if string(raw) != strings.Join(expected, "\n")+"\n" {
+					t.Fatalf("native seed argv changed argument boundaries:\ngot %q\nwant %q", string(raw), expected)
+				}
+				if tc.rejected {
+					t.Fatal("rejected encryption option reached native seed")
+				}
+			} else if !tc.rejected {
+				t.Fatal(err)
+			}
+			_, receiptErr := os.Stat(filepath.Join(p.root, encryptionBootstrapReceipt))
+			if tc.success && receiptErr != nil || !tc.success && !os.IsNotExist(receiptErr) {
+				t.Fatalf("seed receipt disagrees with verified method: %v", receiptErr)
+			}
+		})
+	}
 }

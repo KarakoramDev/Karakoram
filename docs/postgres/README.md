@@ -40,9 +40,14 @@ New PostgreSQL **17/18** clusters support `spec.encryption` for single, HA and
 distributed/Citus topologies; PostgreSQL 16 rejects it. `pg_tde` encrypts user
 tables/indexes/TOAST and WAL, but system catalogs (including `pg_statistic` value
 samples) and executor spill files in `pgsql_tmp` remain plaintext. Replicas use
-`pg_tde_basebackup --encrypt-wal`. Encrypted clusters pin pgBackRest **2.60.0**
+`pg_tde_basebackup --wal-method=fetch`, with a temporary replication slot retaining the primary's original encrypted WAL. Encrypted clusters pin pgBackRest **2.60.0**
 and disable its page-checksum validation (`checksum-page=n`); PostgreSQL still
 verifies checksums on read after decryption.
+
+For encrypted clusters, `max_slot_wal_keep_size` defaults to 20% of the member's
+data volume (minimum 1 GiB), recomputed after disk resize; explicit parameters
+override it. Replicas exceeding the cap recover from the WAL archive and
+resume streaming; Patroni reconciles lost managed physical slots.
 
 **KMS loss permanently loses the cluster and every backup.** See the
 [encryption guide](../encryption.md) for creation, manual restart/unlock,

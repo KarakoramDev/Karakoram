@@ -5,7 +5,9 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/encryption"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
+	"github.com/KarakoramDev/Karakoram/internal/engine/postgres/pgspec"
 )
 
 func TestEncryptionVersionsAndTopologies(t *testing.T) {
@@ -295,5 +298,181 @@ func TestEncryptedLockedLeaderCannotServeProxyWriter(t *testing.T) {
 		if (member.Set == "proxy" || member.Role == "primary") && member.Health {
 			t.Fatalf("locked primary advertised a serving writer: %+v", member)
 		}
+	}
+}
+
+func TestEncryptedSlotWALRetentionDefault(t *testing.T) {
+	for _, topology := range []string{"single", "ha", "distributed"} {
+		for _, encrypted := range []bool{false, true} {
+			for _, diskGB := range []float64{5, 50} {
+				for _, override := range []string{"", "256MB", "-1"} {
+					t.Run(fmt.Sprintf("%s/encrypted=%t/disk=%g/override=%s", topology, encrypted, diskGB, override), func(t *testing.T) {
+						var p *Core
+						var rc *engine.Context
+						if topology == "distributed" {
+							p, rc, _, _ = setupDistributed(t, 1)
+						} else {
+							p, rc, _ = setup(t, topology)
+						}
+						options, err := p.parseOptions(rc.Cluster.Spec.EngineOptions)
+						if err != nil {
+							t.Fatal(err)
+						}
+						options.Parameters = map[string]string{"work_mem": "8MB"}
+						if override != "" {
+							options.Parameters["max_slot_wal_keep_size"] = override
+						}
+						rc.Cluster.Spec.EngineOptions, err = json.Marshal(options)
+						if err != nil {
+							t.Fatal(err)
+						}
+						rc.Cluster.Spec.Components.Engine.Resources.MinDisk = diskGB
+						rc.Cluster.Spec.Components.Engine.Resources.MaxDisk = diskGB
+						s := converge(t, p, rc)
+						if encrypted {
+							rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+							rc.Encryption = postgresEncryptionSource{}
+						}
+						originalOptions := string(rc.Cluster.Spec.EngineOptions)
+						roles := map[string]bool{}
+						for _, member := range s.Members {
+							roles[member.Role] = true
+							config, err := p.MemberConfig(t.Context(), rc, member.Name)
+							if err != nil {
+								t.Fatal(err)
+							}
+							var spec pgspec.Spec
+							if err := json.Unmarshal(config.EngineSpec, &spec); err != nil {
+								t.Fatal(err)
+							}
+							if member.Role != "data" {
+								if spec.Postgres != nil || config.Encryption != nil {
+									t.Fatalf("proxy %s received database configuration", member.Name)
+								}
+								continue
+							}
+							want := override
+							if want == "" && encrypted {
+								if diskGB == 5 {
+									want = "1024MB"
+								} else {
+									want = "10240MB"
+								}
+							}
+							if got := spec.Postgres.Parameters["max_slot_wal_keep_size"]; got != want {
+								t.Fatalf("member %s retention=%q, want %q", member.Name, got, want)
+							}
+							if spec.Postgres.Parameters["work_mem"] != "8MB" {
+								t.Fatal("retention default replaced operator parameters")
+							}
+							if string(member.Options) != originalOptions {
+								t.Fatal("rendering mutated member options")
+							}
+						}
+						if !roles["data"] || !roles["proxy"] {
+							t.Fatal("fixture must cover both data and proxy roles")
+						}
+						if string(rc.Cluster.Spec.EngineOptions) != originalOptions {
+							t.Fatal("rendering mutated cluster options")
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestEncryptedSlotWALRetentionFollowsAcknowledgedVolumeResize(t *testing.T) {
+	p, rc, b := setup(t, "single")
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+	rc.Encryption = postgresEncryptionSource{}
+	// Unlike rendering-only tests, both convergence passes need a live,
+	// unlocked encrypted writer; an ONLINE proxy backend alone is not enough.
+	b.unlockedEncryption = true
+	s := converge(t, p, rc)
+	rc.Backend = growthRecoveryBackend{b}
+	member := s.data()[0]
+	retention := func(want string) {
+		t.Helper()
+		cfg, err := p.MemberConfig(t.Context(), rc, member.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var spec pgspec.Spec
+		if err := json.Unmarshal(cfg.EngineSpec, &spec); err != nil {
+			t.Fatal(err)
+		}
+		if got := spec.Postgres.Parameters["max_slot_wal_keep_size"]; got != want {
+			t.Fatalf("retention=%q, want %q", got, want)
+		}
+	}
+	retention("1024MB")
+	rc.Cluster.Spec.Components.Engine.Resources.MinDisk = 50
+	rc.Cluster.Spec.Components.Engine.Resources.MaxDisk = 50
+	rc.Cluster.Generation++
+	retention("1024MB")
+	if _, err := p.Sync(t.Context(), rc); err != nil {
+		t.Fatal(err)
+	}
+	current, err := load(rc.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Pending == nil || current.Pending.Action != "resize-volume" ||
+		current.Pending.Member != member.Name ||
+		current.Pending.Resources != (domain.Resources{MinDisk: 50, MaxDisk: 50}) {
+		t.Fatalf("fixture did not submit the requested volume growth: %+v", current.Pending)
+	}
+	if current.find(member.Name).Disk != member.Disk {
+		t.Fatal("volume bounds acknowledged before the operation receipt")
+	}
+	retention("1024MB")
+	resized := converge(t, p, rc)
+	if resized.Pending != nil || resized.find(member.Name).Disk != (domain.Resources{MinDisk: 50, MaxDisk: 50}) {
+		t.Fatal("volume growth did not checkpoint the acknowledged bounds")
+	}
+	retention("10240MB")
+	// Rendering must parse fresh options rather than retain the injected map.
+	rc.Cluster.Spec.Encryption = nil
+	retention("")
+}
+
+func TestEncryptedSlotWALRetentionUsesDesiredVolumeBeforeCheckpoint(t *testing.T) {
+	p, rc, _ := setup(t, "single")
+	s := converge(t, p, rc)
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+	rc.Encryption = postgresEncryptionSource{}
+	member := s.data()[0]
+	member.Disk = domain.Resources{}
+	member.Resources.MinDisk, member.Resources.MaxDisk = 1, 3
+	rc.Cluster.Spec.Components.Engine.Resources.MinDisk = 50
+	rc.Cluster.Spec.Components.Engine.Resources.MaxDisk = 100
+	if err := save(rc.Cluster, s); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := p.MemberConfig(t.Context(), rc, member.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec pgspec.Spec
+	if err := json.Unmarshal(cfg.EngineSpec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.Postgres.Parameters["max_slot_wal_keep_size"]; got != "10240MB" {
+		t.Fatalf("retention=%q, want desired volume minimum rather than runtime or autoscaling maximum", got)
+	}
+	member.Disk = domain.Resources{MinDisk: 1, MaxDisk: 100}
+	if err := save(rc.Cluster, s); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = p.MemberConfig(t.Context(), rc, member.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(cfg.EngineSpec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.Postgres.Parameters["max_slot_wal_keep_size"]; got != "1024MB" {
+		t.Fatalf("retention=%q, want 1 GiB floor on the current volume minimum", got)
 	}
 }

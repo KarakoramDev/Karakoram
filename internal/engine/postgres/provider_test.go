@@ -20,6 +20,7 @@ import (
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
+	"github.com/KarakoramDev/Karakoram/internal/encryption"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/enginetest"
 	"github.com/KarakoramDev/Karakoram/internal/engine/postgres/pgspec"
@@ -52,6 +53,7 @@ type fakeBackend struct {
 	sharedMemory        map[string]map[string]int64
 	beforeSwitchover    func(string, string) string
 	plaintextSwitchover bool
+	unlockedEncryption  bool
 }
 
 func (*fakeBackend) Name() string { return "fake" }
@@ -195,6 +197,11 @@ func setupWithStatePath(t *testing.T, topology, statePath string) (*Core, *engin
 				config = applied
 			}
 			status := agentapi.Status{ConfigVersion: config}
+			// Opt-in encrypted fixtures model a successfully unlocked data agent,
+			// while continuing to acknowledge each new configuration version.
+			if m := s.find(name); b.unlockedEncryption && m != nil && m.Role == "data" {
+				status.Encryption = &agentapi.EncryptionStatus{State: encryption.StateUnlocked}
+			}
 			if override, ok := b.genericOverrides[name]; ok {
 				status = override
 			}

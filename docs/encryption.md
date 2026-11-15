@@ -273,11 +273,23 @@ Karakoram never reruns `initdb` over that data directory or starts it publicly
 before bootstrap succeeds. Successful physical replica seeding and restores
 publish completion provenance without running bootstrap SQL.
 
-Encrypted clusters pin **pgBackRest 2.60.0**. pgBackRest page-checksum validation is disabled (`checksum-page=n`) because it sees encrypted pages; PostgreSQL still verifies checksums after decryption on read. Replica seeding uses **`pg_tde_basebackup --encrypt-wal`**, not ordinary `pg_basebackup`, which can stream plaintext WAL. Archive/restore wrappers handle decrypted WAL in memory-backed temporary storage before repository encryption or local WAL encryption.
+Encrypted clusters pin **pgBackRest 2.60.0**. pgBackRest page-checksum validation is disabled (`checksum-page=n`) because it sees encrypted pages; PostgreSQL still verifies checksums after decryption on read. Replica seeding uses **`pg_tde_basebackup --wal-method=fetch`** to copy the primary's original encrypted WAL, rather than decrypting and re-encrypting a streamed copy. Archive/restore wrappers handle decrypted WAL in memory-backed temporary storage before repository encryption or local WAL encryption.
 
-Replica seeding copies encrypted `pg_tde` key metadata from the primary before
-starting the WAL stream. Principal-key rotation waits for active backups and
-seeding; these operations are serialized.
+Replica seeding copies encrypted `pg_tde` key metadata from the primary first.
+A temporary physical replication slot retains the required WAL throughout the
+backup and is released when the seed session exits, including failed attempts.
+Principal-key rotation waits for active backups and seeding; these operations
+are serialized. Native WAL-method evidence is required before a seed completion
+receipt is published; archive checksum checks remain enabled.
+
+Encrypted PostgreSQL clusters default `max_slot_wal_keep_size` to 20% of the
+member's data volume, with a minimum of 1 GiB; an explicit operator parameter
+wins. The default is recomputed after an acknowledged disk resize. This
+cluster-wide limit also applies to permanent replica slots. A replica that
+falls further behind than the cap recovers from the WAL archive without
+re-seeding, then resumes streaming. Shipped Patroni 4.1.5 drops and recreates
+lost managed physical slots during normal slot reconciliation when they are
+eligible for removal (not paused or ignored).
 
 ### MySQL and PXC
 

@@ -12,7 +12,15 @@ They pin **pgBackRest 2.60.0**, including the RNG correction described below.
 Archive/restore wrappers handle plaintext WAL in memory-backed temporary storage.
 pgBackRest page-checksum validation is disabled (`checksum-page=n`); PostgreSQL
 still checks pages after decryption on read. Replica seeding uses
-`pg_tde_basebackup --encrypt-wal`.
+`pg_tde_basebackup --wal-method=fetch`; a temporary replication slot retains the
+primary's original encrypted WAL until the backup finishes or its session exits.
+
+Encrypted clusters bound slot retention with a default
+`max_slot_wal_keep_size` of 20% of the member's data volume, minimum 1 GiB.
+The default follows acknowledged disk resize; an explicit parameter wins.
+This also limits permanent replica slots: lagging replicas use the WAL archive
+before streaming resumes, and Patroni recreates eligible lost managed slots.
+Preserve archive availability for this catch-up path.
 
 Restore/PITR requires KMS access, the wrapped keyring and engine-key ciphertexts
 in control-plane state. Encrypted sources require an encrypted target with the

@@ -340,6 +340,21 @@ func (p *Core) memberConfig(ctx context.Context, rc *engine.Context, name string
 			}
 			sp.Postgres.Parameters[k] = v
 		}
+		if rc.Cluster.Spec.Encryption != nil {
+			if _, explicit := sp.Postgres.Parameters["max_slot_wal_keep_size"]; !explicit {
+				// Use acknowledged volume bounds, not runtime bounds or a
+				// requested resize. New members without a volume checkpoint
+				// use their desired data-volume minimum.
+				diskGB := m.Disk.MinDisk
+				if diskGB <= 0 {
+					diskGB = desiredComponent(rc, m).Resources.MinDisk
+				}
+				if sp.Postgres.Parameters == nil {
+					sp.Postgres.Parameters = map[string]string{}
+				}
+				sp.Postgres.Parameters["max_slot_wal_keep_size"] = fmt.Sprintf("%dMB", max(int64(1024), int64(diskGB*1024/5)))
+			}
+		}
 		// Supabase historically selected preloads from desired wrapper options,
 		// even while core member options were still on an applied rolling phase.
 		preloadOptions := m.Options

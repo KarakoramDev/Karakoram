@@ -264,7 +264,7 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 	if err = beginEncryptionBootstrap(rs, rp); err != nil {
 		t.Fatal(err)
 	}
-	seed := exec.CommandContext(ctx, filepath.Join(rp.root, "pg_tde_basebackup"), "--pgdata="+rp.pgdata, "-X", "stream", "--checkpoint=fast", "--encrypt-wal=aes_256", "-R", "--dbname=host="+p.socket+" user="+s.Replication.Username+" password="+s.Replication.Password)
+	seed := exec.CommandContext(ctx, filepath.Join(rp.root, "pg_tde_basebackup"), "--pgdata="+rp.pgdata, "-X", "stream", "--checkpoint=fast", "-R", "--dbname=host="+p.socket+" user="+s.Replication.Username+" password="+s.Replication.Password)
 	if output, err := seed.CombinedOutput(); err != nil {
 		t.Fatalf("encrypted replica seeding: %v\n%s", err, output)
 	}

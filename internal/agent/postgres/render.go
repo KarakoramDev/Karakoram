@@ -335,7 +335,6 @@ func renderPatroni(s pgspec.Spec, p paths) (string, error) {
 			"pg_basebackup": filepath.Join(p.root, "pg_tde_basebackup"),
 			"pg_rewind":     filepath.Join(p.root, "pg_tde_rewind"),
 		}
-		pg["basebackup"] = []any{map[string]string{"encrypt-wal": "aes_256"}}
 	}
 	// Local management and replication probes use the private socket. A wildcard
 	// TCP listen address is not a certificate identity; remote replication still
@@ -491,7 +490,7 @@ func render(s pgspec.Spec, p paths, statements []string) ([]renderedFile, error)
 		if s.Encryption != nil {
 			binary = shellQuote(filepath.Join(p.root, "pgbackrest-child"))
 		}
-		cmd += "export PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\nif " + binary
+		cmd += "export TZ=UTC\nexport PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\nif " + binary
 		args, err := restoreArgs(s, p)
 		if err != nil {
 			return nil, err

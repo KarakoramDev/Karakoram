@@ -5,6 +5,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -164,6 +165,29 @@ func TestNativeEncryptedRestore(t *testing.T) {
 	sql(conn, "INSERT INTO restore_probe VALUES (1, 'native_backup_boundary')")
 	backup(s, p, "stanza-create")
 	backup(s, p, "--type=full", "--start-fast", "backup")
+	// pgBackRest selects time-target backups using whole-second stop times.
+	// Read the real encrypted backup's metadata and cross its next-second
+	// boundary in the database clock before generating any PITR-only rows.
+	info, err := command(s, p, filepath.Join(p.root, "pgbackrest-child"), "--config="+filepath.Join(p.root, "pgbackrest.conf"), "--stanza=native", "--output=json", "info").CombinedOutput()
+	if err != nil {
+		t.Fatalf("native backup eligibility metadata: %v\n%s", err, info)
+	}
+	var stanzas []infoStanza
+	if err := json.Unmarshal(info, &stanzas); err != nil {
+		t.Fatalf("native backup eligibility JSON: %v\n%s", err, info)
+	}
+	if len(stanzas) != 1 || stanzas[0].Name != "native" || len(stanzas[0].Backup) != 1 || stanzas[0].Backup[0].Type != "full" || stanzas[0].Backup[0].Timestamp.Stop <= 0 {
+		t.Fatalf("expected one completed native full backup: %s", info)
+	}
+	stop := stanzas[0].Backup[0].Timestamp.Stop
+	if _, err := conn.Exec(ctx, "SELECT pg_sleep(GREATEST(0, $1::double precision - EXTRACT(EPOCH FROM clock_timestamp())))", float64(stop+1)); err != nil {
+		t.Fatal("waiting for database clock to pass native backup stop second", err)
+	}
+	var eligible time.Time
+	if err := conn.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&eligible); err != nil || eligible.Unix() <= stop {
+		t.Fatalf("database clock %s did not pass native backup stop %s: %v", eligible, time.Unix(stop, 0).UTC(), err)
+	}
+	t.Logf("native backup stop=%s; eligible database clock=%s", time.Unix(stop, 0).UTC().Format(time.RFC3339), eligible.UTC().Format(time.RFC3339Nano))
 	// Both later rows exist only in archived WAL, never in the full backup.
 	sql(conn, "INSERT INTO restore_probe VALUES (2, 'native_pitr_included')")
 	sql(conn, "SELECT pg_create_restore_point('native_boundary')")
@@ -180,7 +204,7 @@ func TestNativeEncryptedRestore(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, targetTime, targetName string
-		want                        int
+		want                         int
 	}{
 		{name: "immediate", want: 1},
 		{name: "time", targetTime: target.UTC().Format(time.RFC3339Nano), want: 2},

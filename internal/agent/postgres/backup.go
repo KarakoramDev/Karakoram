@@ -277,7 +277,7 @@ func backupCommand(ctx context.Context, s pgspec.Spec, p paths, args ...string) 
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/pgbackrest", args...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "PGPASSFILE=" + filepath.Join(p.root, "backup.pgpass")}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC", "PGPASSFILE=" + filepath.Join(p.root, "backup.pgpass")}
 	env, err := backupCipherEnv(s, p, args)
 	if err != nil {
 		return nil, err
