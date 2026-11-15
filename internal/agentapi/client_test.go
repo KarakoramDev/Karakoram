@@ -22,6 +22,36 @@ import (
 	"time"
 )
 
+func TestEncryptionFailedDependencyCodes(t *testing.T) {
+	for _, code := range []string{EncryptionErrKMSUnreachable, EncryptionErrKMSDenied, "kms_error", "sensitive-upstream", ""} {
+		t.Run(code, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusFailedDependency)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": "sensitive-upstream"})
+			}))
+			defer server.Close()
+			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+			client, err := NewClient(ClientOptions{BaseURL: server.URL, Token: "member-token", CAPEM: ca, Timeout: time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			_, err = client.EncryptionUnlock(t.Context(), EncryptionUnlockRequest{})
+			want := code
+			if code == "sensitive-upstream" {
+				want = ""
+			}
+			var remote *EncryptionError
+			if !errors.As(err, &remote) || remote.Code != want || remote.StatusCode != http.StatusFailedDependency {
+				t.Fatalf("wrong typed error: %v", err)
+			}
+			if strings.Contains(err.Error(), "sensitive-upstream") {
+				t.Fatal("remote diagnostic escaped")
+			}
+		})
+	}
+}
+
 func TestPinnedClient(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !AuthenticateBearer(r, "member-token") {

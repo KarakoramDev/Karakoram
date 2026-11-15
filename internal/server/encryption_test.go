@@ -113,6 +113,38 @@ func createTestKMS(t *testing.T, s *Server, credential, behavior string) {
 		t.Fatal(err)
 	}
 }
+func TestKMSFailureResponse(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{fmt.Errorf("sensitive-upstream: %w", kms.ErrUnreachable), 424, agentapi.EncryptionErrKMSUnreachable},
+		{fmt.Errorf("sensitive-upstream: %w", kms.ErrDenied), 424, agentapi.EncryptionErrKMSDenied},
+		{kms.ErrKeyMismatch, 424, "kms_error"},
+		{errors.New("sensitive-upstream"), 424, "kms_error"},
+		{kms.ErrInvalidConfig, 400, "invalid_request"},
+		{kms.ErrUnsupported, 400, "invalid_request"},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			if err := kmsFailure(tc.err).write(w); err != nil {
+				t.Fatal(err)
+			}
+			var body api.Error
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != tc.status || body.Code != tc.code || w.Header().Get("Content-Type") != "application/json" {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), "sensitive-upstream") {
+				t.Fatal("raw KMS diagnostic escaped")
+			}
+		})
+	}
+}
+
 func TestEncryptionCreateAdmission(t *testing.T) {
 	cases := []struct {
 		name, encryption, version, stored, behavior string
@@ -127,8 +159,8 @@ func TestEncryptionCreateAdmission(t *testing.T) {
 		{name: "invalid mode", encryption: `{"mode":"invalid","kms":"test-kms","acknowledgeDataLoss":true}`, stored: "allow", status: 400},
 		{name: "unsupported engine", encryption: `{"mode":"automatic","kms":"test-kms","acknowledgeDataLoss":true}`, stored: "allow", unsupported: true, status: 400},
 		{name: "unsupported version", encryption: `{"mode":"automatic","kms":"test-kms","acknowledgeDataLoss":true}`, version: "unsupported", stored: "allow", status: 400},
-		{name: "escrow mismatch", encryption: `{"mode":"automatic","kms":"test-kms","acknowledgeDataLoss":true}`, stored: "allow", behavior: "mismatch", status: 502},
-		{name: "KMS denied", encryption: `{"mode":"automatic","kms":"test-kms","acknowledgeDataLoss":true}`, stored: "denied", status: 502},
+		{name: "escrow mismatch", encryption: `{"mode":"automatic","kms":"test-kms","acknowledgeDataLoss":true}`, stored: "allow", behavior: "mismatch", status: 424},
+		{name: "KMS denied", encryption: `{"mode":"automatic","kms":"test-kms","acknowledgeDataLoss":true}`, stored: "denied", status: 424},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -401,7 +433,7 @@ func TestKMSProviderReferenceAndManualVerification(t *testing.T) {
 	if w := call(s, "POST", "/api/v1/kms-providers/test-kms/verify", `{}`, admin); w.Code != 400 {
 		t.Fatal("manual verification did not require credential", w.Code)
 	}
-	if w := call(s, "POST", "/api/v1/kms-providers/test-kms/verify", `{"credential":"denied"}`, admin); w.Code != 502 {
+	if w := call(s, "POST", "/api/v1/kms-providers/test-kms/verify", `{"credential":"denied"}`, admin); w.Code != 424 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	provider, err := s.Store.GetKMSProvider(t.Context(), "default", "test-kms")
@@ -495,7 +527,7 @@ func TestEncryptionAutomaticUnlockUsesStoredCredential(t *testing.T) {
 	s.polls = map[string]time.Time{}
 	s.encryptionState.Unlock()
 	w = internalEncryptionCall(s, "POST", agentapi.EncryptionUnlockPath, request, "automatic-member-test")
-	if w.Code != 502 || !strings.Contains(w.Body.String(), agentapi.EncryptionErrKMSDenied) {
+	if w.Code != 424 || !strings.Contains(w.Body.String(), agentapi.EncryptionErrKMSDenied) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }

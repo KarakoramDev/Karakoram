@@ -24,9 +24,9 @@ const (
 const (
 	// EncryptionErrLocked: manual mode and no delegation is pending (HTTP 423).
 	EncryptionErrLocked = "locked"
-	// EncryptionErrKMSUnreachable: the control plane could not reach the KMS (HTTP 503).
+	// EncryptionErrKMSUnreachable: the control plane could not reach the KMS (HTTP 424).
 	EncryptionErrKMSUnreachable = "kms_unreachable"
-	// EncryptionErrKMSDenied: the KMS rejected the stored or supplied credential (HTTP 502).
+	// EncryptionErrKMSDenied: the KMS rejected the stored or supplied credential (HTTP 424).
 	EncryptionErrKMSDenied = "kms_denied"
 	// EncryptionErrConflict: KV version or check-and-set conflict (HTTP 409).
 	EncryptionErrConflict = "conflict"

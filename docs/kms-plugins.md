@@ -67,6 +67,15 @@ Use `errors.Is`-compatible errors wrapping the sentinels in `internal/kms/kms.go
 | `ErrDelegationSpent` | Single-use handle redeemed already, invalid or expired |
 | `ErrUnsupported` | Optional capability not implemented |
 
+The control plane maps `ErrUnreachable` to `kms_unreachable`, `ErrDenied` to
+`kms_denied`, and other key-operation failures to `kms_error`, all with HTTP
+**424 Failed Dependency**. A required KMS operation failed, not Karakoram
+authentication; using a non-5xx status keeps the structured diagnostics intact
+through ingress that replaces server-error bodies. Invalid configuration and
+unsupported capabilities remain HTTP 400 `invalid_request`. Clients should use
+the stable code, not infer a KMS failure category from status alone; correct
+connectivity, access or key configuration before retrying.
+
 Never log credentials, plaintext, ciphertext, delegation handles, raw requests or
 responses. Do not wrap transport errors or server response bodies in diagnostics:
 URLs, headers and bodies can contain sensitive material. The same prohibition

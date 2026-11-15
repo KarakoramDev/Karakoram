@@ -3883,12 +3883,6 @@ type NamespacePath = NamespaceName
 // NamespaceQuery Project namespace name, 2–32 lowercase letters, digits or hyphens; starts with a letter and ends with a letter or digit. The existing default namespace is reserved.
 type NamespaceQuery = NamespaceName
 
-// BadGateway Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
-// `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
-// `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
-// `message` is a human-readable explanation that names the rejected field or resource.
-type BadGateway = Error
-
 // BadRequest Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
 // `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
 // `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
@@ -3900,6 +3894,12 @@ type BadRequest = Error
 // `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
 // `message` is a human-readable explanation that names the rejected field or resource.
 type Conflict = Error
+
+// FailedDependency Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
+// `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
+// `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
+// `message` is a human-readable explanation that names the rejected field or resource.
+type FailedDependency = Error
 
 // Forbidden Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
 // `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
@@ -24597,15 +24597,6 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	return m
 }
 
-type BadGatewayResponseHeaders struct {
-	XRequestID string
-}
-type BadGatewayJSONResponse struct {
-	Body Error
-
-	Headers BadGatewayResponseHeaders
-}
-
 type BadRequestResponseHeaders struct {
 	XRequestID string
 }
@@ -24622,6 +24613,15 @@ type ConflictJSONResponse struct {
 	Body Error
 
 	Headers ConflictResponseHeaders
+}
+
+type FailedDependencyResponseHeaders struct {
+	XRequestID string
+}
+type FailedDependencyJSONResponse struct {
+	Body Error
+
+	Headers FailedDependencyResponseHeaders
 }
 
 type ForbiddenResponseHeaders struct {
@@ -27920,22 +27920,22 @@ func (response CreateCluster422JSONResponse) VisitCreateClusterResponse(w http.R
 	return json.NewEncoder(w).Encode(response.Body)
 }
 
+type CreateCluster424JSONResponse struct{ FailedDependencyJSONResponse }
+
+func (response CreateCluster424JSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
+	w.WriteHeader(424)
+
+	return json.NewEncoder(w).Encode(response.Body)
+}
+
 type CreateCluster500JSONResponse struct{ InternalErrorJSONResponse }
 
 func (response CreateCluster500JSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
 	w.WriteHeader(500)
-
-	return json.NewEncoder(w).Encode(response.Body)
-}
-
-type CreateCluster502JSONResponse struct{ BadGatewayJSONResponse }
-
-func (response CreateCluster502JSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
-	w.WriteHeader(502)
 
 	return json.NewEncoder(w).Encode(response.Body)
 }
@@ -42449,6 +42449,16 @@ func (response UnlockCluster422JSONResponse) VisitUnlockClusterResponse(w http.R
 	return json.NewEncoder(w).Encode(response.Body)
 }
 
+type UnlockCluster424JSONResponse struct{ FailedDependencyJSONResponse }
+
+func (response UnlockCluster424JSONResponse) VisitUnlockClusterResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
+	w.WriteHeader(424)
+
+	return json.NewEncoder(w).Encode(response.Body)
+}
+
 type UnlockCluster500JSONResponse struct{ InternalErrorJSONResponse }
 
 func (response UnlockCluster500JSONResponse) VisitUnlockClusterResponse(w http.ResponseWriter) error {
@@ -42457,25 +42467,6 @@ func (response UnlockCluster500JSONResponse) VisitUnlockClusterResponse(w http.R
 	w.WriteHeader(500)
 
 	return json.NewEncoder(w).Encode(response.Body)
-}
-
-type UnlockCluster502JSONResponse struct{ BadGatewayJSONResponse }
-
-func (response UnlockCluster502JSONResponse) VisitUnlockClusterResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
-	w.WriteHeader(502)
-
-	return json.NewEncoder(w).Encode(response.Body)
-}
-
-type UnlockCluster503JSONResponse struct{ UnavailableJSONResponse }
-
-func (response UnlockCluster503JSONResponse) VisitUnlockClusterResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(503)
-
-	return json.NewEncoder(w).Encode(response)
 }
 
 type UpgradeClusterAgentsRequestObject struct {
@@ -44134,22 +44125,22 @@ func (response DryRunCreateCluster422JSONResponse) VisitDryRunCreateClusterRespo
 	return json.NewEncoder(w).Encode(response.Body)
 }
 
+type DryRunCreateCluster424JSONResponse struct{ FailedDependencyJSONResponse }
+
+func (response DryRunCreateCluster424JSONResponse) VisitDryRunCreateClusterResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
+	w.WriteHeader(424)
+
+	return json.NewEncoder(w).Encode(response.Body)
+}
+
 type DryRunCreateCluster500JSONResponse struct{ InternalErrorJSONResponse }
 
 func (response DryRunCreateCluster500JSONResponse) VisitDryRunCreateClusterResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
 	w.WriteHeader(500)
-
-	return json.NewEncoder(w).Encode(response.Body)
-}
-
-type DryRunCreateCluster502JSONResponse struct{ BadGatewayJSONResponse }
-
-func (response DryRunCreateCluster502JSONResponse) VisitDryRunCreateClusterResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
-	w.WriteHeader(502)
 
 	return json.NewEncoder(w).Encode(response.Body)
 }
@@ -45525,6 +45516,16 @@ func (response VerifyKMSProvider422JSONResponse) VisitVerifyKMSProviderResponse(
 	return json.NewEncoder(w).Encode(response.Body)
 }
 
+type VerifyKMSProvider424JSONResponse struct{ FailedDependencyJSONResponse }
+
+func (response VerifyKMSProvider424JSONResponse) VisitVerifyKMSProviderResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
+	w.WriteHeader(424)
+
+	return json.NewEncoder(w).Encode(response.Body)
+}
+
 type VerifyKMSProvider500JSONResponse struct{ InternalErrorJSONResponse }
 
 func (response VerifyKMSProvider500JSONResponse) VisitVerifyKMSProviderResponse(w http.ResponseWriter) error {
@@ -45533,25 +45534,6 @@ func (response VerifyKMSProvider500JSONResponse) VisitVerifyKMSProviderResponse(
 	w.WriteHeader(500)
 
 	return json.NewEncoder(w).Encode(response.Body)
-}
-
-type VerifyKMSProvider502JSONResponse struct{ BadGatewayJSONResponse }
-
-func (response VerifyKMSProvider502JSONResponse) VisitVerifyKMSProviderResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Request-ID", fmt.Sprint(response.Headers.XRequestID))
-	w.WriteHeader(502)
-
-	return json.NewEncoder(w).Encode(response.Body)
-}
-
-type VerifyKMSProvider503JSONResponse struct{ UnavailableJSONResponse }
-
-func (response VerifyKMSProvider503JSONResponse) VisitVerifyKMSProviderResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(503)
-
-	return json.NewEncoder(w).Encode(response)
 }
 
 type GetPrometheusMetricsRequestObject struct {

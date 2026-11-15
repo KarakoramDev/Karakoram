@@ -256,6 +256,16 @@ func (c *Client) requestBytes(ctx context.Context, hc *http.Client, method, path
 		if parts[0] == EncryptionUnlockPath || parts[0] == EncryptionKVPath || parts[0] == EncryptionKVDeletePath || parts[0] == EncryptionKVPathsPath {
 			code := ""
 			switch res.StatusCode {
+			case http.StatusFailedDependency:
+				var diagnostic struct {
+					Code string `json:"code"`
+				}
+				if json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&diagnostic) == nil {
+					switch diagnostic.Code {
+					case EncryptionErrKMSUnreachable, EncryptionErrKMSDenied, "kms_error":
+						code = diagnostic.Code
+					}
+				}
 			case http.StatusLocked:
 				code = EncryptionErrLocked
 			case http.StatusServiceUnavailable:

@@ -3885,12 +3885,6 @@ type NamespacePath = NamespaceName
 // NamespaceQuery Project namespace name, 2–32 lowercase letters, digits or hyphens; starts with a letter and ends with a letter or digit. The existing default namespace is reserved.
 type NamespaceQuery = NamespaceName
 
-// BadGateway Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
-// `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
-// `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
-// `message` is a human-readable explanation that names the rejected field or resource.
-type BadGateway = Error
-
 // BadRequest Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
 // `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
 // `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
@@ -3902,6 +3896,12 @@ type BadRequest = Error
 // `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
 // `message` is a human-readable explanation that names the rejected field or resource.
 type Conflict = Error
+
+// FailedDependency Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
+// `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
+// `payload_too_large`, `password_change_required`, `rate_limited`, `internal_error`);
+// `message` is a human-readable explanation that names the rejected field or resource.
+type FailedDependency = Error
 
 // Forbidden Every error response. `code` is a stable category (`invalid_request`, `unauthorized`,
 // `forbidden`, `not_found`, `conflict`, `method_not_allowed`, `unsupported_media_type`,
@@ -32356,8 +32356,8 @@ type CreateClusterResponse struct {
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON422      *UnprocessableEntity
+	JSON424      *FailedDependency
 	JSON500      *InternalError
-	JSON502      *BadGateway
 	JSON503      *Unavailable
 }
 
@@ -36627,9 +36627,8 @@ type UnlockClusterResponse struct {
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON422      *UnprocessableEntity
+	JSON424      *FailedDependency
 	JSON500      *InternalError
-	JSON502      *BadGateway
-	JSON503      *Unavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -37127,8 +37126,8 @@ type DryRunCreateClusterResponse struct {
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON422      *UnprocessableEntity
+	JSON424      *FailedDependency
 	JSON500      *InternalError
-	JSON502      *BadGateway
 	JSON503      *Unavailable
 }
 
@@ -37499,9 +37498,8 @@ type VerifyKMSProviderResponse struct {
 	JSON413      *PayloadTooLarge
 	JSON415      *UnsupportedMediaType
 	JSON422      *UnprocessableEntity
+	JSON424      *FailedDependency
 	JSON500      *InternalError
-	JSON502      *BadGateway
-	JSON503      *Unavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -43605,19 +43603,19 @@ func ParseCreateClusterResponse(rsp *http.Response) (*CreateClusterResponse, err
 		}
 		response.JSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 424:
+		var dest FailedDependency
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON424 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON500 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest BadGateway
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest Unavailable
@@ -54962,26 +54960,19 @@ func ParseUnlockClusterResponse(rsp *http.Response) (*UnlockClusterResponse, err
 		}
 		response.JSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 424:
+		var dest FailedDependency
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON424 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON500 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest BadGateway
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
-		var dest Unavailable
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON503 = &dest
 
 	}
 
@@ -56286,19 +56277,19 @@ func ParseDryRunCreateClusterResponse(rsp *http.Response) (*DryRunCreateClusterR
 		}
 		response.JSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 424:
+		var dest FailedDependency
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON424 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON500 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest BadGateway
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest Unavailable
@@ -57354,26 +57345,19 @@ func ParseVerifyKMSProviderResponse(rsp *http.Response) (*VerifyKMSProviderRespo
 		}
 		response.JSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 424:
+		var dest FailedDependency
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON424 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON500 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
-		var dest BadGateway
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON502 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
-		var dest Unavailable
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON503 = &dest
 
 	}
 

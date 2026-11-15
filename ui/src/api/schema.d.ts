@@ -6332,16 +6332,6 @@ export type components = {
         };
     };
     responses: {
-        /** @description An upstream KMS denied the request or failed a key operation; response does not contain secret material. */
-        BadGateway: {
-            headers: {
-                "X-Request-ID": components["headers"]["RequestID"];
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["Error"];
-            };
-        };
         /** @description Invalid request, query, cursor, or resource configuration. */
         BadRequest: {
             headers: {
@@ -6359,6 +6349,16 @@ export type components = {
          *     different request body or invalid_state for an in-flight duplicate.
          */
         Conflict: {
+            headers: {
+                "X-Request-ID": components["headers"]["RequestID"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description A required KMS operation failed (kms_unreachable, kms_denied or kms_error). HTTP 424 preserves the structured, secret-free error through ingress that replaces 5xx bodies. Correct KMS connectivity, access or key configuration before retrying. */
+        FailedDependency: {
             headers: {
                 "X-Request-ID": components["headers"]["RequestID"];
                 [name: string]: unknown;
@@ -7613,8 +7613,8 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["UnprocessableEntity"];
+            424: components["responses"]["FailedDependency"];
             500: components["responses"]["InternalError"];
-            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -14245,9 +14245,8 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["UnprocessableEntity"];
+            424: components["responses"]["FailedDependency"];
             500: components["responses"]["InternalError"];
-            502: components["responses"]["BadGateway"];
-            503: components["responses"]["Unavailable"];
         };
     };
     upgradeClusterAgents: {
@@ -15012,8 +15011,8 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["UnprocessableEntity"];
+            424: components["responses"]["FailedDependency"];
             500: components["responses"]["InternalError"];
-            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -15547,9 +15546,8 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["UnprocessableEntity"];
+            424: components["responses"]["FailedDependency"];
             500: components["responses"]["InternalError"];
-            502: components["responses"]["BadGateway"];
-            503: components["responses"]["Unavailable"];
         };
     };
     getPrometheusMetrics: {

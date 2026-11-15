@@ -2167,10 +2167,10 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '424':
+          $ref: '#/components/responses/FailedDependency'
         '500':
           $ref: '#/components/responses/InternalError'
-        '502':
-          $ref: '#/components/responses/BadGateway'
         '503':
           $ref: '#/components/responses/Unavailable'
   /dry-run/clusters/{cluster}:
@@ -2436,10 +2436,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Cluster'
+        '424':
+          $ref: '#/components/responses/FailedDependency'
         '500':
           $ref: '#/components/responses/InternalError'
-        '502':
-          $ref: '#/components/responses/BadGateway'
         '503':
           $ref: '#/components/responses/Unavailable'
       description: Also authorize clusters create against the submitted namespace/name. Returns desired state immediately; status tracks asynchronous reconciliation. Cloning requires backups/read on the source namespace/cluster; cross-namespace cloning additionally requires backups/export on that source object, checked by the handler rather than route metadata. After engine defaults and validation, specs requiring capabilities absent from the namespace backend return 400 invalid_request. Public IP family admission may query fresh backend project information; a definitively unavailable family is rejected, while unknown availability does not reject the request.
@@ -9368,12 +9368,10 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '424':
+          $ref: '#/components/responses/FailedDependency'
         '500':
           $ref: '#/components/responses/InternalError'
-        '502':
-          $ref: '#/components/responses/BadGateway'
-        '503':
-          $ref: '#/components/responses/Unavailable'
   /clusters/{cluster}/unlock:
     parameters:
       - $ref: '#/components/parameters/NamespaceQuery'
@@ -9426,12 +9424,10 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '424':
+          $ref: '#/components/responses/FailedDependency'
         '500':
           $ref: '#/components/responses/InternalError'
-        '502':
-          $ref: '#/components/responses/BadGateway'
-        '503':
-          $ref: '#/components/responses/Unavailable'
   /clusters/{cluster}/encryption/rotate:
     parameters:
       - $ref: '#/components/parameters/NamespaceQuery'
@@ -11737,11 +11733,11 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-    BadGateway:
+    FailedDependency:
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestID'
-      description: An upstream KMS denied the request or failed a key operation; response does not contain secret material.
+      description: A required KMS operation failed (kms_unreachable, kms_denied or kms_error). HTTP 424 preserves the structured, secret-free error through ingress that replaces 5xx bodies. Correct KMS connectivity, access or key configuration before retrying.
       content:
         application/json:
           schema:

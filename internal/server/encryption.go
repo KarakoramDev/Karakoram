@@ -42,15 +42,17 @@ func newEncryptionState() *encryptionState {
 	return &encryptionState{pending: make(map[string][]agentapi.EncryptionDelegation), polls: make(map[string]time.Time), sessions: make(map[string]string)}
 }
 func kmsFailure(err error) response {
+	// This is a failed KMS dependency, not failed API authentication or ingress.
+	// Keep diagnostics on a non-5xx response so ingress preserves the JSON body.
 	switch {
 	case errors.Is(err, kms.ErrUnreachable):
-		return fail(http.StatusServiceUnavailable, agentapi.EncryptionErrKMSUnreachable, "KMS is unreachable")
+		return fail(http.StatusFailedDependency, agentapi.EncryptionErrKMSUnreachable, "KMS is unreachable")
 	case errors.Is(err, kms.ErrDenied):
-		return fail(http.StatusBadGateway, agentapi.EncryptionErrKMSDenied, "KMS denied the request")
+		return fail(http.StatusFailedDependency, agentapi.EncryptionErrKMSDenied, "KMS denied the request")
 	case errors.Is(err, kms.ErrInvalidConfig), errors.Is(err, kms.ErrUnsupported):
 		return invalidField("kms", domain.ReasonInvalid, "KMS configuration or requested capability is invalid")
 	default:
-		return fail(http.StatusBadGateway, "kms_error", "KMS key operation failed")
+		return fail(http.StatusFailedDependency, "kms_error", "KMS key operation failed")
 	}
 }
 func openKMS(ctx context.Context, p *domain.KMSProvider, credential []byte) (kms.Keystore, error) {

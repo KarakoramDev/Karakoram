@@ -66,6 +66,23 @@ func TestKMSDeleteReferencedAndCredentialErrorRedaction(t *testing.T) {
 	}
 }
 
+func TestKMSFailedDependencyDiagnostics(t *testing.T) {
+	for _, category := range []string{"kms_denied", "kms_unreachable", "kms_error"} {
+		t.Run(category, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusFailedDependency)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": category, "message": "KMS dependency failed"})
+			}))
+			defer server.Close()
+			code, out, stderr := runCLI(t, server.URL, "synthetic-input", false, "kms-providers", "verify", "transit", "--credential-file", "-")
+			if code != 1 || !strings.Contains(stderr, "424") || !strings.Contains(stderr, category) || !strings.Contains(stderr, "KMS dependency failed") || strings.Contains(out+stderr, "synthetic-input") {
+				t.Fatalf("code=%d out=%s stderr=%s", code, out, stderr)
+			}
+		})
+	}
+}
+
 func TestAutomaticRotationOmitsCredential(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

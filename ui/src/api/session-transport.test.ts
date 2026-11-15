@@ -21,6 +21,23 @@ function setup(fetcher: typeof fetch, timeoutMs?: number) {
   return { transport, token: () => token, signedOut: () => signedOut, advance: (ms: number) => { now += ms; } };
 }
 
+test('KMS failed dependency preserves diagnostics without refreshing or signing out', async () => {
+  for (const code of ['kms_denied', 'kms_unreachable', 'kms_error']) {
+    let requests = 0;
+    const body = { code, message: 'KMS dependency failed' };
+    const s = setup(async () => {
+      requests++;
+      return json(body, 424);
+    });
+    const response = await s.transport.fetch(`${origin}/api/v1/kms-providers/transit/verify`, { method: 'POST' });
+    assert.equal(response.status, 424);
+    assert.deepEqual(await response.json(), body);
+    assert.equal(requests, 1);
+    assert.equal(s.signedOut(), 0);
+    assert.equal(s.token(), 'csrf-before');
+  }
+});
+
 test('reload without access cookie restores identity with refresh and new CSRF', async () => {
   let restored = false;
   let refreshes = 0;
