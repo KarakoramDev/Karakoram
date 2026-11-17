@@ -18,9 +18,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -803,5 +805,124 @@ func TestEncryptionRecoveryRunsNativeApplyForTombstoneOnlyChange(t *testing.T) {
 			}
 			m.stopEngines()
 		})
+	}
+}
+
+// The MySQL half, TestKeyringBearerSessionLifetime, exercises the actual
+// renderer and SST copies; this half exercises real agent unlock lifetimes.
+func TestEncryptionBrokerBearerSessionLifetime(t *testing.T) {
+	// Both custody modes return the same EncryptionUnlockResponse to unlock;
+	// only the control plane's source of that delegation differs.
+	for _, mode := range []string{encryption.ModeAutomatic, encryption.ModeManual} {
+		for _, scenario := range []string{"clear", "reunlock", "restart"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				handler := func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case agentapi.EncryptionUnlockPath:
+						delegation(w, bytes.Repeat([]byte{0x71}, 32))
+					case agentapi.EncryptionKVPath:
+						_ = json.NewEncoder(w).Encode(agentapi.EncryptionKVList{})
+					default:
+						t.Error("unexpected encryption request")
+						w.WriteHeader(http.StatusBadRequest)
+					}
+				}
+				dataDir := t.TempDir()
+				m := encryptionFixture(t, handler)
+				m.cfg.Mode = mode
+				m.dir = filepath.Join(dataDir, encryption.BrokerDir)
+				defer func() { m.clear() }()
+				unlock := func() {
+					t.Helper()
+					if err := m.unlock(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				client := func() *http.Client {
+					t.Helper()
+					ca, err := os.ReadFile(m.CAFile())
+					if err != nil {
+						t.Fatal(err)
+					}
+					roots := x509.NewCertPool()
+					if !roots.AppendCertsFromPEM(ca) {
+						t.Fatal("invalid broker CA")
+					}
+					tr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}
+					t.Cleanup(tr.CloseIdleConnections)
+					return &http.Client{Transport: tr, Timeout: time.Second}
+				}
+				request := func(c *http.Client, token string) (*http.Response, error) {
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, m.BrokerURL()+"/v1/auth/token/lookup-self", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("X-Vault-Token", token)
+					return c.Do(req)
+				}
+				status := func(c *http.Client, token string, want int) {
+					t.Helper()
+					response, err := request(c, token)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer response.Body.Close()
+					if response.StatusCode != want {
+						t.Fatalf("broker status = %d, want %d", response.StatusCode, want)
+					}
+				}
+				unlock()
+				raw, err := os.ReadFile(m.TokenFile())
+				if err != nil {
+					t.Fatal(err)
+				}
+				old := string(raw)
+				oldClient := client()
+				status(oldClient, old, http.StatusOK)
+				if scenario == "restart" {
+					// An abrupt agent exit drops the listener without running
+					// clear: the old broker-token remains on the volume.
+					previous := m
+					if err := previous.broker.Close(); err != nil {
+						t.Fatal(err)
+					}
+					defer previous.clear()
+					retained, err := os.ReadFile(previous.TokenFile())
+					if err != nil || string(retained) != old {
+						t.Fatal("unclean restart did not preserve broker-token", err)
+					}
+					m = encryptionFixture(t, handler)
+					m.cfg.Mode, m.dir = mode, previous.dir
+					m.status.Session = "replacement-agent-session"
+				} else {
+					m.clear()
+					if _, err := os.Stat(m.TokenFile()); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("clear retained broker-token", err)
+					}
+				}
+				// Session shutdown closes the listener, so the network result
+				// is refused. TestClosedBrokerRejectsBearer covers handler 503.
+				if response, err := request(oldClient, old); !errors.Is(err, syscall.ECONNREFUSED) {
+					if response != nil {
+						response.Body.Close()
+					}
+					t.Fatal("stopped broker did not refuse the connection", err)
+				}
+				if scenario == "clear" {
+					return
+				}
+				unlock()
+				raw, err = os.ReadFile(m.TokenFile())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(raw) == old {
+					t.Fatal("unlock reused previous bearer")
+				}
+				newClient := client()
+				status(newClient, old, http.StatusForbidden)
+				status(newClient, string(raw), http.StatusOK)
+			})
+		}
 	}
 }

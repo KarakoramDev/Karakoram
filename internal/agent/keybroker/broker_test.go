@@ -637,3 +637,24 @@ func TestLookupContextFetchesRetainedVersionsAndZeroesInput(t *testing.T) {
 		t.Fatal("missing version was not fetched")
 	}
 }
+
+func TestClosedBrokerRejectsBearer(t *testing.T) {
+	b := New(Config{Mount: "karakoram", Token: "session-bearer"}, nil, nil)
+	request := func(want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/auth/token/lookup-self", nil)
+		req.Header.Set("X-Vault-Token", "session-bearer")
+		response := httptest.NewRecorder()
+		b.handle(response, req)
+		if response.Code != want {
+			t.Fatalf("broker status = %d, want %d", response.Code, want)
+		}
+	}
+	request(http.StatusOK)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Agent clear closes the listener as well. Exercise the exact closed-handler
+	// response independently of the connection-refused network outcome.
+	request(http.StatusServiceUnavailable)
+}
