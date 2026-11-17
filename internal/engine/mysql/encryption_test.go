@@ -187,8 +187,12 @@ func TestRotationRejectsLostMembershipAndPreservesNativeFailure(t *testing.T) {
 						}
 						return true
 					}
-					if rotated && r.URL.Path == "/v1/mysql/"+myspec.ActionGaleraStatus {
-						_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterSize: 1, ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true})
+					if r.URL.Path == "/v1/mysql/"+myspec.ActionGaleraStatus {
+						size := rc.Cluster.Spec.Components.Engine.Replicas
+						if rotated {
+							size = 1
+						}
+						_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterSize: size, ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true})
 						return true
 					}
 					if rotated && r.URL.Path == "/v1/mysql/"+myspec.ActionStatus {
@@ -359,6 +363,10 @@ func TestRotationPreflightsEveryParticipantBeforeAnyRPC(t *testing.T) {
 							_ = json.NewEncoder(w).Encode(st)
 							return true
 						}
+					}
+					if r.URL.Path == "/v1/mysql/"+myspec.ActionGaleraStatus {
+						_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterSize: len(s.data()), ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true})
+						return true
 					}
 					return prior != nil && prior(w, r, name)
 				}

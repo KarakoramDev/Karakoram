@@ -44,7 +44,10 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 		return fmt.Errorf("rotation preflight: found %d data members, expected %d", len(members), want)
 	}
 	var expected, identities map[string]string
-	statuses := make([]myspec.StatusResponse, len(members))
+	var statuses []myspec.StatusResponse
+	if rc.Cluster.Spec.Topology.Type == "group" {
+		statuses = make([]myspec.StatusResponse, len(members))
+	}
 	for i, member := range members {
 		if err := donorRuntimePresent(ctx, rc, member); err != nil {
 			return fmt.Errorf("rotation preflight on member %s: runtime identity unavailable: %w", member.Name, err)
@@ -68,7 +71,9 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 				return fmt.Errorf("rotation preflight on member %s: expected %d Primary/Synced members, wsrep cluster size %d, status %s, local state %s", member.Name, len(members), native.ClusterSize, native.ClusterStatus, native.LocalStateComment)
 			}
 		}
-		statuses[i] = st
+		if statuses != nil {
+			statuses[i] = st
+		}
 	}
 	if rc.Cluster.Spec.Topology.Type == "group" {
 		expected = make(map[string]string, len(members))
