@@ -47,15 +47,7 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &backupNativeStore{values: map[string][]keybroker.Version{}}
-	broker := keybroker.New(keybroker.Config{Mount: encryption.BrokerMount, Token: "native-rotation", Certificate: cert}, store, nil)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- broker.Serve(ln) }()
-	t.Cleanup(func() { broker.Close(); <-done })
+	store := newRotationNativeStore(t, root)
 	caFile := filepath.Join(root, "broker-ca.pem")
 	if err = os.WriteFile(caFile, ca, 0600); err != nil {
 		t.Fatal(err)
@@ -64,6 +56,12 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 	type node struct {
 		s           myspec.Spec
 		db          *sql.DB
+		agent       *sql.DB
+		broker      *keybroker.Broker
+		brokerDone  chan error
+		brokerAddr  string
+		keys        *rotationNativeStore
+		uuid        string
 		cmd         *exec.Cmd
 		done        chan error
 		config, dir string
@@ -89,6 +87,18 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 			t.Fatalf("%s: %v", q, e)
 		}
 	}
+	startBroker := func(n *node) {
+		t.Helper()
+		ln, e := net.Listen("tcp", n.brokerAddr)
+		if e != nil {
+			t.Fatal(e)
+		}
+		n.brokerAddr = ln.Addr().String()
+		n.keys = store.member()
+		n.broker = keybroker.New(keybroker.Config{Mount: encryption.BrokerMount, Token: "native-rotation", Certificate: cert}, n.keys, nil)
+		n.brokerDone = make(chan error, 1)
+		go func() { n.brokerDone <- n.broker.Serve(ln) }()
+	}
 	for i := range nodes {
 		dir := filepath.Join(root, fmt.Sprintf("n%d", i))
 		server := filepath.Join(dir, "server")
@@ -110,7 +120,11 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 		} else {
 			s.GroupReplication = &myspec.GroupReplication{}
 		}
-		if err = writeKeyringConfig(s, "https://"+ln.Addr().String(), caFile, "native-rotation"); err != nil {
+		n := &node{s: s, dir: dir, brokerAddr: "127.0.0.1:0"}
+		nodes[i] = n
+		startBroker(n)
+		t.Cleanup(func() { n.broker.Close(); <-n.brokerDone })
+		if err = writeKeyringConfig(s, "https://"+n.brokerAddr, caFile, "native-rotation"); err != nil {
 			t.Fatal(err)
 		}
 		for name, text := range map[string]string{"ca.pem": sqlCA, "cert.pem": sqlCert, "key.pem": sqlKey} {
@@ -139,8 +153,7 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 			log, _ := os.ReadFile(filepath.Join(dir, "error.log"))
 			t.Fatalf("initialize: %v %s %s", e, out, log)
 		}
-		n := &node{s: s, dir: dir, config: config}
-		nodes[i] = n
+		n.config = config
 		args := []string{"--defaults-file=" + config}
 		if galera && i == 0 {
 			args = append(args, "--wsrep-new-cluster")
@@ -184,6 +197,40 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 			}
 			return false
 		})
+		// Provision exactly the grants rendered for the production local agent.
+		// Suppress replication so every member gets its own local account.
+		conn, e := n.db.Conn(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		provision := []string{"SET SESSION sql_log_bin=OFF"}
+		if galera {
+			provision = append(provision, "SET SESSION wsrep_on=OFF")
+		}
+		provision = append(provision,
+			"CREATE USER IF NOT EXISTS 'kk_agent'@'localhost' IDENTIFIED BY 'native-agent-password'",
+			"GRANT ALL PRIVILEGES ON *.* TO 'kk_agent'@'localhost' WITH GRANT OPTION",
+			"GRANT SYSTEM_USER,SYSTEM_VARIABLES_ADMIN,CONNECTION_ADMIN,BACKUP_ADMIN,CLONE_ADMIN,GROUP_REPLICATION_ADMIN,REPLICATION_SLAVE_ADMIN ON *.* TO 'kk_agent'@'localhost' WITH GRANT OPTION")
+		if galera {
+			provision = append(provision, "SET SESSION wsrep_on=ON")
+		}
+		provision = append(provision, "SET SESSION sql_log_bin=ON")
+		for _, q := range provision {
+			if _, e = conn.ExecContext(ctx, q); e != nil {
+				t.Fatalf("provision agent: %v", e)
+			}
+		}
+		conn.Close()
+		driverCfg.User, driverCfg.Passwd = "kk_agent", "native-agent-password"
+		n.agent, err = sql.Open("mysql", driverCfg.FormatDSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { n.agent.Close() })
+		var account string
+		if err = n.agent.QueryRowContext(ctx, "SELECT CURRENT_USER(), @@server_uuid").Scan(&account, &n.uuid); err != nil || account != "kk_agent@localhost" {
+			t.Fatalf("production rotation account: %q %v", account, err)
+		}
 		if !galera {
 			conn, e := n.db.Conn(ctx)
 			if e != nil {
@@ -226,7 +273,7 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 	execSQL(nodes[0].db, "INSERT INTO rotation.rows VALUES(1,'encrypted-rotation-marker')")
 	// Prove the original GR failure without changing the production algorithm.
 	if !galera {
-		if _, e := nodes[1].db.ExecContext(ctx, "ALTER INSTANCE ROTATE INNODB MASTER KEY"); e == nil || !strings.Contains(e.Error(), "1290") {
+		if _, e := nodes[1].agent.ExecContext(ctx, "ALTER INSTANCE ROTATE INNODB MASTER KEY"); e == nil || !strings.Contains(e.Error(), "1290") {
 			t.Fatalf("expected original secondary failure 1290, got %v", e)
 		} else {
 			t.Logf("unfixed secondary InnoDB rotation: %v", e)
@@ -255,7 +302,9 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 		t.Fatal("encrypted GCache master-key identifier missing from preamble")
 		return 0
 	}
+	initialPrimaryKeys := nodes[0].keys.innodbWrites()
 	for range 2 {
+		var barrier string
 		for i, n := range nodes {
 			var before bool
 			if !galera {
@@ -273,12 +322,29 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 			if os.Getenv("KARAKORAM_TEST_UNSCOPED_ROTATION") == "1" {
 				// Regression proof: reproduce the former pooled, replicated SQL.
 				for _, query := range encryptionRotationStatements(n.s) {
-					if _, rotationErr = n.db.ExecContext(ctx, query); rotationErr != nil {
+					if _, rotationErr = n.agent.ExecContext(ctx, query); rotationErr != nil {
 						break
 					}
 				}
 			} else {
-				rotationErr = rotateEncryptionKeys(ctx, n.db, n.s)
+				request := myspec.EncryptionRotationRequest{}
+				if !galera {
+					request.ExpectedServerUUID = n.uuid
+					request.RotateInnoDB = i == 0
+				}
+				var response myspec.EncryptionRotationResponse
+				response, rotationErr = rotateEncryptionKeys(ctx, n.agent, n.s, request)
+				if !galera && rotationErr == nil {
+					if response.ServerUUID != n.uuid || response.InnoDBRotated != (i == 0) {
+						t.Fatalf("member %d did not acknowledge designated rotation: %+v", i, response)
+					}
+					if i == 0 {
+						barrier = response.GTIDExecuted
+						if barrier == "" {
+							t.Fatal("primary rotation omitted GTID barrier")
+						}
+					}
+				}
 			}
 			if os.Getenv("KARAKORAM_TEST_UNSCOPED_ROTATION") == "1" && galera {
 				for j, peer := range nodes {
@@ -297,7 +363,7 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 			}
 			if galera {
 				var enabled bool
-				if e := n.db.QueryRowContext(ctx, "SELECT @@SESSION.wsrep_on").Scan(&enabled); e != nil || !enabled {
+				if e := n.agent.QueryRowContext(ctx, "SELECT @@SESSION.wsrep_on").Scan(&enabled); e != nil || !enabled {
 					t.Fatal("wsrep session not restored", e)
 				}
 			}
@@ -314,7 +380,21 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 				t.Logf("member %d GCACHE master-key rotation is local with wsrep_on=OFF", i)
 			}
 		}
+		if !galera && os.Getenv("KARAKORAM_TEST_UNSCOPED_ROTATION") != "1" {
+			for i, n := range nodes {
+				if _, err := rotateEncryptionKeys(ctx, n.agent, n.s, myspec.EncryptionRotationRequest{ExpectedServerUUID: n.uuid, BarrierGTID: barrier}); err != nil {
+					t.Fatalf("member %d apply primary rotation barrier: %v", i, err)
+				}
+			}
+		}
 		nativeGroupPoll(t, 20*time.Second, "healthy membership after rotation", healthy)
+	}
+	rotatedPrimaryKeys := nodes[0].keys.innodbWrites()
+	for path := range initialPrimaryKeys {
+		delete(rotatedPrimaryKeys, path)
+	}
+	if len(rotatedPrimaryKeys) != 2 {
+		t.Fatalf("primary broker persisted %d new InnoDB keys, want two", len(rotatedPrimaryKeys))
 	}
 	for i, n := range nodes {
 		execSQL(nodes[0].db, fmt.Sprintf("INSERT INTO rotation.rows VALUES(%d,'after-rotation')", i+2))
@@ -337,6 +417,10 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		// Restart the broker as well as mysqld: neither may reuse cached keys.
+		n.broker.Close()
+		<-n.brokerDone
+		startBroker(n)
 		n.cmd = exec.CommandContext(ctx, filepath.Join(n.s.ServerDir, "bin/mysqld"), "--defaults-file="+n.config)
 		n.cmd.Env = append(nativeEnv(), "PATH="+filepath.Join(n.s.ServerDir, "bin")+":/usr/bin:/bin")
 		n.done = make(chan error, 1)
@@ -359,6 +443,12 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 		}
 		if err := n.db.QueryRowContext(ctx, "SELECT ENCRYPTION FROM INFORMATION_SCHEMA.INNODB_TABLESPACES WHERE NAME='rotation/rows'").Scan(&encryptedTable); err != nil || encryptedTable != "Y" {
 			t.Fatalf("native rotation table is not encrypted: encryption=%s err=%v", encryptedTable, err)
+		}
+		if !galera && n != nodes[0] {
+			if !n.keys.fetchedAny(rotatedPrimaryKeys) {
+				t.Fatal("secondary cold broker did not fetch a new primary-created InnoDB key from durable storage")
+			}
+			t.Logf("restarted %s: cold independent broker decrypted a new primary-created InnoDB key from shared durable ciphertext storage", filepath.Base(n.dir))
 		}
 		logs, err := n.db.QueryContext(ctx, "SHOW BINARY LOGS")
 		if err != nil {
@@ -417,5 +507,5 @@ func nativeEncryptedRotation(t *testing.T, galera bool) {
 		t.Logf("restarted %s: encrypted table readable and %d encrypted binlogs decoded", filepath.Base(n.dir), len(files))
 		execSQL(n.db, "FLUSH BINARY LOGS")
 	}
-	t.Log("three encrypted members: two rotations, local cache/binlog keys, fences intact, all members restarted, encrypted tables and historical binlogs readable")
+	t.Log("three encrypted members: two rotations as kk_agent, independent cold brokers over durable ciphertext storage, local cache/binlog keys, fences intact, all members restarted, encrypted tables and historical binlogs readable")
 }
