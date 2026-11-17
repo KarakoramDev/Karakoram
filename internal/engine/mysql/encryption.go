@@ -42,10 +42,10 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 	if want := rc.Cluster.Spec.Components.Engine.Replicas; want < 1 || len(members) != want {
 		return fmt.Errorf("rotation preflight: found %d data members, expected %d", len(members), want)
 	}
-	var expected map[string]string
-	identities := make(map[string]string, len(members))
+	var expected, identities map[string]string
 	if rc.Cluster.Spec.Topology.Type == "group" {
 		expected = make(map[string]string, len(members))
+		identities = make(map[string]string, len(members))
 		primary := -1
 		for i, member := range members {
 			st, err := live(ctx, rc, member.Name)
