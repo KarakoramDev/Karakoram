@@ -48,6 +48,13 @@ func interruptedEncryptionRotation(op *domain.Operation) error {
 }
 
 func (m *Manager) checkpointEncryptionRotation(ctx context.Context, rc *engine.Context, op *domain.Operation, cp encryptionRotationCheckpoint, message string) error {
+	if err := prepareEncryptionRotationCheckpoint(rc, op, cp, message); err != nil {
+		return err
+	}
+	return m.opts.Store.UpdateOperationAndClusterState(ctx, op, rc.Cluster)
+}
+
+func prepareEncryptionRotationCheckpoint(rc *engine.Context, op *domain.Operation, cp encryptionRotationCheckpoint, message string) error {
 	raw, err := json.Marshal(cp)
 	if err != nil {
 		return err
@@ -56,7 +63,7 @@ func (m *Manager) checkpointEncryptionRotation(ctx context.Context, rc *engine.C
 	op.Phase = domain.PhaseRunning
 	op.Message = message
 	setEncryptionRotationStatus(rc.Cluster, op, "Running", message, rc.Clock.Now())
-	return m.opts.Store.UpdateOperationAndClusterState(ctx, op, rc.Cluster)
+	return nil
 }
 
 func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *engine.Context, op *domain.Operation) (result engine.OpResult, rotationErr error) {
@@ -126,15 +133,19 @@ func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *e
 		if err != nil {
 			return result, rotationKMSFailure(err)
 		}
-		if err := m.opts.Store.RewrapKeyringEntry(ctx, entry.Owner, entry.ID, entry.Wrapped, wrapped, key, rc.Clock.Now()); err != nil {
-			return result, errors.New("encryption rotation could not persist the rewrapped key")
+		cp.KeyVersion, cp.Rewrapped = keyVersion, rewrapped+1
+		message := fmt.Sprintf("KMS keyring rewrapped under key version %d (%d entries committed); engine-key rotation pending", keyVersion, cp.Rewrapped)
+		previousCheckpoint := op.Checkpoint
+		if err := prepareEncryptionRotationCheckpoint(rc, op, cp, message); err != nil {
+			return result, errors.New("encryption rotation could not prepare its rewrap progress")
+		}
+		if err := m.opts.Store.RewrapKeyringEntryAndOperation(ctx, entry, wrapped, key, rc.Clock.Now(), op, c); err != nil {
+			// Completion may still persist the failure; never publish progress
+			// for the keyring write that this transaction rolled back.
+			op.Checkpoint = previousCheckpoint
+			return result, errors.New("encryption rotation could not persist the rewrapped key and progress")
 		}
 		rewrapped++
-		cp.KeyVersion, cp.Rewrapped = keyVersion, rewrapped
-		message := fmt.Sprintf("KMS keyring rewrapped under key version %d (%d entries committed); engine-key rotation pending", keyVersion, rewrapped)
-		if err := m.checkpointEncryptionRotation(ctx, rc, op, cp, message); err != nil {
-			return result, errors.New("encryption rotation could not persist its rewrap progress")
-		}
 	}
 	// No credential survives this attempt or appears in an operation checkpoint.
 	if rotator, ok := p.(engine.EncryptionRotator); ok {

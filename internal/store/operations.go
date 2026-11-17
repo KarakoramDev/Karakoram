@@ -191,24 +191,31 @@ func (s *Store) UpdatePendingOperationMessage(ctx context.Context, id, message s
 // provider state it references, without overwriting concurrent desired-state
 // edits or deletion intent. Neither record is created if it has been removed.
 func (s *Store) UpdateOperationAndClusterState(ctx context.Context, op *domain.Operation, c *domain.Cluster) error {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := updateOperationAndClusterState(ctx, tx, op, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func updateOperationAndClusterState(ctx context.Context, tx *sql.Tx, op *domain.Operation, c *domain.Cluster) error {
 	if err := c.Ref().Validate(); err != nil {
 		return err
 	}
 	if op.Cluster != c.Name || domain.NormalizedNamespace(op.Namespace) != domain.NormalizedNamespace(c.Namespace) {
 		return ErrConflict
 	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	op.UpdatedAt = time.Now().UTC()
 	var raw []byte
-	if err = tx.QueryRowContext(ctx, "SELECT data FROM records WHERE kind='operation' AND key=?", op.ID).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT data FROM records WHERE kind='operation' AND key=?", op.ID).Scan(&raw); err != nil {
 		return typed(err)
 	}
 	var current domain.Operation
-	if err = json.Unmarshal(raw, &current); err != nil {
+	if err := json.Unmarshal(raw, &current); err != nil {
 		return err
 	}
 	if current.Kind == domain.OperationCreate && current.TargetGeneration != op.TargetGeneration {
@@ -226,10 +233,7 @@ func (s *Store) UpdateOperationAndClusterState(ctx context.Context, op *domain.O
 	if err = updateClusterState(ctx, tx, c); err != nil {
 		return err
 	}
-	if err = finalizeOperationRecord(ctx, tx, op); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return finalizeOperationRecord(ctx, tx, op)
 }
 
 // retireOperations fails only unfinished work, retaining its history and

@@ -203,10 +203,10 @@ func TestEncryptionImportRewrapAndReferences(t *testing.T) {
 	now := time.Now().UTC()
 	key := e.Key
 	key.Version = 2
-	if err = s.RewrapKeyringEntry(ctx, "target", e.ID, e.Wrapped, []byte("new-wrap"), key, now); err != nil {
+	if err = rewrapKeyringEntry(ctx, s.writer, "target", e.ID, e.Wrapped, []byte("new-wrap"), key, now); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.RewrapKeyringEntry(ctx, "target", e.ID, e.Wrapped, []byte("stale-wrap"), key, now); !errors.Is(err, ErrConflict) {
+	if err = rewrapKeyringEntry(ctx, s.writer, "target", e.ID, e.Wrapped, []byte("stale-wrap"), key, now); !errors.Is(err, ErrConflict) {
 		t.Fatal("stale rewrap accepted", err)
 	}
 	originals, err := s.ListKeyring(ctx, e.Owner)

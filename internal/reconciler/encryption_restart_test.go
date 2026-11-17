@@ -164,8 +164,20 @@ func TestEncryptionRotationInterruptedAttemptNeverReplays(t *testing.T) {
 					t.Fatal("missing credential hid interrupted outcome:", finished.Message)
 				}
 				finalCluster, err := st.GetCluster(t.Context(), c.Ref())
-				if err != nil || finalCluster.Status.Encryption.LastRotation.Message != finished.Message {
+				if err != nil || finalCluster.Status.Encryption.LastRotation.Phase != "Failed" || finalCluster.Status.Encryption.LastRotation.Message != finished.Message {
 					t.Fatalf("lost rotation status: %+v %v", finalCluster, err)
+				}
+				found := false
+				for _, condition := range finalCluster.Status.Conditions {
+					if condition.Type == "EncryptionKeyRotation" {
+						found = true
+						if condition.Status != "False" || condition.Reason != "Failed" || condition.Message != finished.Message {
+							t.Fatalf("incorrect terminal rotation condition: %+v", condition)
+						}
+					}
+				}
+				if !found {
+					t.Fatal("terminal rotation condition missing")
 				}
 			})
 		}

@@ -382,8 +382,24 @@ func (s *Store) ListKeyring(ctx context.Context, owner string) ([]domain.Keyring
 	return out, rows.Err()
 }
 
-// RewrapKeyringEntry compares the previous ciphertext before publishing a rewrap.
-func (s *Store) RewrapKeyringEntry(ctx context.Context, owner, id string, previous, wrapped []byte, key domain.KMSKeyIdentity, at time.Time) error {
+// RewrapKeyringEntryAndOperation commits a rewrapped key and its operation
+// progress together. A failed checkpoint rolls back the keyring publication.
+func (s *Store) RewrapKeyringEntryAndOperation(ctx context.Context, entry domain.KeyringEntry, wrapped []byte, key domain.KMSKeyIdentity, at time.Time, op *domain.Operation, c *domain.Cluster) error {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := rewrapKeyringEntry(ctx, tx, entry.Owner, entry.ID, entry.Wrapped, wrapped, key, at); err != nil {
+		return err
+	}
+	if err := updateOperationAndClusterState(ctx, tx, op, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func rewrapKeyringEntry(ctx context.Context, db executor, owner, id string, previous, wrapped []byte, key domain.KMSKeyIdentity, at time.Time) error {
 	if len(wrapped) == 0 {
 		return ErrInvalid
 	}
@@ -391,7 +407,7 @@ func (s *Store) RewrapKeyringEntry(ctx context.Context, owner, id string, previo
 	if err != nil {
 		return err
 	}
-	r, err := s.writer.ExecContext(ctx, "UPDATE encryption_keyring SET wrapped=?,key_json=?,rewrapped=? WHERE owner=? AND id=? AND wrapped=?", wrapped, b, at.UnixNano(), owner, id, previous)
+	r, err := db.ExecContext(ctx, "UPDATE encryption_keyring SET wrapped=?,key_json=?,rewrapped=? WHERE owner=? AND id=? AND wrapped=?", wrapped, b, at.UnixNano(), owner, id, previous)
 	if err != nil {
 		return err
 	}
