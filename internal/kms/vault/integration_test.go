@@ -35,8 +35,9 @@ func TestTransitIntegration(t *testing.T) {
 			ln.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, bin, "server", "-dev", "-dev-listen-address="+addr, "-dev-root-token-id=integration-root")
+			cmd := exec.CommandContext(ctx, bin, "server", "-dev", "-dev-no-store-token", "-dev-listen-address="+addr, "-dev-root-token-id=integration-root")
 			// Dev server output contains the root credential; do not retain or print it.
+			// -dev-no-store-token and a private HOME keep it from writing a token helper file.
 			cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
 			if err := cmd.Start(); err != nil {
 				t.Fatal("start dev server failed")

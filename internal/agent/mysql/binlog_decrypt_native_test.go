@@ -43,8 +43,9 @@ func TestNativeBinlogDecrypt(t *testing.T) {
 	_ = listener.Close()
 	// A throwaway dev server holds all credentials and key records in memory.
 	credential := "ephemeral-binlog-test"
-	v := exec.CommandContext(ctx, vault, "server", "-dev", "-dev-listen-address="+addr, "-dev-root-token-id="+credential)
-	v.Env = nativeEnv()
+	// -dev-no-store-token and a private HOME keep the dev server from writing a token helper file.
+	v := exec.CommandContext(ctx, vault, "server", "-dev", "-dev-no-store-token", "-dev-listen-address="+addr, "-dev-root-token-id="+credential)
+	v.Env = append(nativeEnv(), "HOME="+t.TempDir())
 	if err = v.Start(); err != nil {
 		t.Fatal(err)
 	}
