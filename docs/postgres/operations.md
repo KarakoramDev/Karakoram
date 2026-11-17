@@ -361,12 +361,19 @@ higher-priority readiness diagnosis applies. Serving member processes can remain
 healthy while slot retention prevents overall readiness and generation convergence.
 Per-slot `slot_retained_wal_bytes`, `slot_active`
 and `slot_wal_unavailable` metrics include the consumer identity. Recover the
-consumer or explicitly rebuild/remove only a verified obsolete slot. The native
-`max_slot_wal_keep_size` default remains unlimited: imposing a finite cap can
+consumer or explicitly rebuild/remove only a verified obsolete slot. For unencrypted
+clusters, the native `max_slot_wal_keep_size` default remains unlimited: imposing a finite cap can
 invalidate logical consumers and discard their recovery history. You may
 explicitly set it through `engineOptions.parameters` (for example `"4GB"`), after
 planning consumer rebuild/recovery. It is enforced at checkpoints, not a hard
 filesystem quota. Karakoram never drops or advances slots automatically.
+
+Shipped Patroni **4.1.5** drops a departed member's managed physical replication
+slot only `member_slots_ttl` (30 minutes) after its DCS key expires; the timer
+restarts on a new leader. On an unencrypted cluster, a fast-writing workload can
+fill a small volume during that interval because slot WAL retention is unlimited.
+Watch volume usage after removing or replacing members. Encrypted clusters use
+the [volume-relative WAL retention cap](../encryption.md#postgresql-and-supabase) instead.
 
 User-created logical replication slots are not synchronized or preserved across
 an HA failover. Karakoram does not configure Patroni permanent logical slots or
