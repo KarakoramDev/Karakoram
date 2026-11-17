@@ -210,18 +210,37 @@ func TestEncryptedAdditionalRepositories(t *testing.T) {
 }
 
 func TestEncryptedRecoveryHBA(t *testing.T) {
-	s := encryptedSpec()
-	s.Peers = []pgspec.Peer{{Name: "member", Host: "member.internal"}}
-	s.Postgres.RecoveryClientsHeld = true
-	s.Bootstrap = &pgspec.Bootstrap{Method: "restore"}
-	rules := strings.Join(hba(s), "\n")
-	want := "hostssl postgres " + s.Replication.Username + " member.internal scram-sha-256"
-	if !strings.Contains(rules, want) || strings.Contains(rules, " all all 0.0.0.0/0 ") {
-		t.Fatalf("metadata fetch blocked or client fence opened: %s", rules)
-	}
-	s.Encryption = nil
-	if strings.Contains(strings.Join(hba(s), "\n"), want) {
-		t.Fatal("unencrypted HBA changed")
+	for _, fenced := range []bool{false, true} {
+		for _, restore := range []bool{false, true} {
+			s := encryptedSpec()
+			s.Topology = pgspec.TopologyHA
+			s.Peers = []pgspec.Peer{{Name: "member", Host: "member.invalid"}}
+			s.Postgres.ClientCIDRs = []string{"127.0.0.1/32", "::1/128"}
+			s.Postgres.RecoveryClientsHeld = fenced
+			s.Bootstrap = nil
+			if restore {
+				s.Bootstrap = &pgspec.Bootstrap{Method: "restore"}
+			}
+			rules := strings.Join(hba(s), "\n")
+			if strings.Contains(rules, "member.invalid") {
+				t.Fatal("metadata session still relies on reverse DNS")
+			}
+			for _, cidr := range s.Postgres.ClientCIDRs {
+				want := "hostssl postgres " + s.Replication.Username + " " + cidr + " scram-sha-256"
+				replication := "hostssl replication " + s.Replication.Username + " " + cidr + " scram-sha-256"
+				if !strings.Contains(rules, want) || !strings.Contains(rules, replication) {
+					t.Fatalf("metadata/replication admission differs: %s", rules)
+				}
+				client := strings.Contains(rules, " all all "+cidr+" ")
+				if client != (!fenced && !restore) {
+					t.Fatalf("unexpected client admission fenced=%v restore=%v: %s", fenced, restore, rules)
+				}
+			}
+			s.Encryption = nil
+			if strings.Contains(strings.Join(hba(s), "\n"), "hostssl postgres "+s.Replication.Username) {
+				t.Fatal("unencrypted HBA changed")
+			}
+		}
 	}
 }
 

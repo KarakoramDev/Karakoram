@@ -348,13 +348,13 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"work=$(mktemp -d)\nsession=''\n" +
 		"trap 'if [ -n \"$session\" ]; then kill \"$session\" 2>/dev/null || :; wait \"$session\" 2>/dev/null || :; fi; rm -rf -- \"$work\"' EXIT HUP INT TERM\n" +
 		"mkfifo \"$work/in\"\n" +
-		shellQuote(filepath.Join(s.BinDir, "psql")) + " -XqAt -F '|' -v ON_ERROR_STOP=1 --dbname=\"$dsn dbname=postgres replication=false\" < \"$work/in\" > /dev/null 2>/dev/null &\n" +
+		shellQuote(filepath.Join(s.BinDir, "psql")) + " -XqAt -F '|' -v ON_ERROR_STOP=1 --dbname=\"$dsn dbname=postgres replication=false\" < \"$work/in\" > /dev/null 2>\"$work/metadata.log\" &\n" +
 		"session=$!\nexec 3>\"$work/in\"\n" +
 		"printf '%s\\n' " + shellQuote(fmt.Sprintf("SELECT pg_catalog.pg_advisory_lock_shared(%d);", encryptionBackupLock)) + " " +
 		shellQuote("SELECT pg_catalog.pg_create_physical_replication_slot('kk_seed_' || pg_catalog.pg_backend_pid()::text, true, true);") + " \"\\\\o $work/files\" " +
 		shellQuote("SELECT name, data FROM _karakoram.tde_bootstrap_files();") + " '\\o' \"\\\\! touch $work/ready\" >&3\n" +
 		"while [ ! -f \"$work/ready\" ]; do\n" +
-		"  if ! kill -0 \"$session\" 2>/dev/null; then printf '%s\\n' 'encrypted replica metadata unavailable' >&2; exit 1; fi\n" +
+		"  if ! kill -0 \"$session\" 2>/dev/null; then cat \"$work/metadata.log\" >&2; printf '%s\\n' 'encrypted replica seed failed: metadata session' >&2; exit 1; fi\n" +
 		"  sleep 0.05\n" +
 		"done\n" +
 		"mkdir -p pg_tde\n" +
@@ -366,7 +366,7 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		// launches the background WAL receiver used by stream. Text changes on a
 		// native upgrade fail closed instead of silently changing seed semantics.
 		"if LC_ALL=C " + binary + " \"$@\" --verbose > \"$work/native.log\" 2>&1; then\n" +
-		"  cat \"$work/native.log\"\nelse\n  rc=$?; cat \"$work/native.log\"; exit \"$rc\"\nfi\n" +
+		"  cat \"$work/native.log\"\nelse\n  rc=$?; cat \"$work/native.log\" >&2; printf '%s\\n' 'encrypted replica seed failed: pg_basebackup' >&2; exit \"$rc\"\nfi\n" +
 		"if ! grep -q 'write-ahead log start point:' \"$work/native.log\" || ! grep -q 'write-ahead log end point:' \"$work/native.log\" || ! grep -q 'base backup completed' \"$work/native.log\" || grep -q 'background WAL receiver\\|finish streaming' \"$work/native.log\"; then\n" +
 		"  printf '%s\\n' 'encrypted replica seed did not verify fetched native WAL; refusing seed completion' >&2; exit 1\n" +
 		"fi\nprintf '%s\\n' 'encrypted replica seed verified WAL method: fetch' >&2\n" +

@@ -525,7 +525,11 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 				since := e.bootstrapSince
 				e.mu.Unlock()
 				if !out.Running && !maintenance && !locked.Stopped("patroni") {
-					out.BootstrapError = patroniBootstrapFailure(locked.LogTail("patroni", 200), states["patroni"], since)
+					lines := locked.LogTail("patroni", 200)
+					out.BootstrapError = patroniBootstrapFailure(lines, states["patroni"], since)
+					if seed := patroniSeedFailure(lines, states["patroni"], since); seed != "" {
+						out.BootstrapError = seed
+					}
 					out.BootstrapFailed = bootstrapRestoreFailed(dataPaths(locked.DataDir()), states["patroni"], since)
 					if out.BootstrapFailed {
 						out.BootstrapError = "pgBackRest error [032]: invalid option/configuration value"

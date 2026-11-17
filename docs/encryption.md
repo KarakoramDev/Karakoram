@@ -287,6 +287,7 @@ keys; deleting a Transit key does not immediately stop a running database.
 | `KeyMismatch` | Check the recorded key identity/KCV and restore provenance with your KMS custodian. Recover the original key/version or correct configuration; never bypass KCV checks or initialize over existing data. |
 | Delegation already redeemed or expired | Check KMS connectivity and clocks. Automatic mode obtains a fresh delegation; manual mode needs a fresh human unlock if its pending grant expired or the control plane restarted. Never reuse or log a wrapping token. |
 | `PatroniFatalException: Failed to bootstrap cluster` | Inspect the create/restore operation's latest redacted native diagnostic and member logs. A proven pgBackRest `[032]` configuration failure fails the operation; other failures remain visible while retrying and clear after recovery. Raw upstream diagnostics are not returned. |
+| `encrypted replica seed failed` | Inspect the member's latest bounded, redacted native error in its status/condition and the operation wait message. Metadata-session and base-backup failures keep retrying; correct network, authentication or primary availability problems and wait for streaming recovery. |
 
 ## Engine limitations
 
@@ -312,6 +313,10 @@ publish completion provenance without running bootstrap SQL.
 Encrypted clusters pin **pgBackRest 2.60.0**. pgBackRest page-checksum validation is disabled (`checksum-page=n`) because it sees encrypted pages; PostgreSQL still verifies checksums after decryption on read. Replica seeding uses **`pg_tde_basebackup --wal-method=fetch`** to copy the primary's original encrypted WAL, rather than decrypting and re-encrypting a streamed copy. Archive/restore wrappers handle decrypted WAL in memory-backed temporary storage before repository encryption or local WAL encryption.
 
 Replica seeding copies encrypted `pg_tde` key metadata from the primary first.
+Its TLS-authenticated metadata session is restricted to database `postgres` and
+the replication user, using the same address/CIDR admission as replication.
+It remains admitted while restore clients are fenced and does not depend on
+peer reverse DNS.
 A temporary physical replication slot retains the required WAL throughout the
 backup and is released when the seed session exits, including failed attempts.
 Principal-key rotation waits for active backups and seeding; these operations

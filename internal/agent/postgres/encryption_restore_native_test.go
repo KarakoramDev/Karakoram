@@ -26,9 +26,17 @@ import (
 )
 
 // TestNativeEncryptedRestore runs the deployed pgBackRest version, not whichever
-// binary happens to be on PATH. Only executable relocation is applied to rendered
-// files; repository configuration, restore arguments and shell logic are unchanged.
+// binary happens to be on PATH. Only executable and test-listener relocation is
+// applied; repository encryption, restore arguments and shell logic are unchanged.
 func TestNativeEncryptedRestore(t *testing.T) {
+	testNativeEncryptedRestore(t, false)
+}
+
+func TestNativeEncryptedHARestoreSeed(t *testing.T) {
+	testNativeEncryptedRestore(t, true)
+}
+
+func testNativeEncryptedRestore(t *testing.T, ha bool) {
 	pgbackrest := os.Getenv("KARAKORAM_TEST_PGBACKREST_260_BIN")
 	if pgbackrest == "" {
 		t.Skip("KARAKORAM_TEST_PGBACKREST_260_BIN is not set")
@@ -50,18 +58,26 @@ func TestNativeEncryptedRestore(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	s3 := nativeRestoreS3(t, ctx, weed, filepath.Join(dir, "s3"))
-	certificate, ca, err := keybroker.NewEphemeralTLS()
-	if err != nil {
-		t.Fatal(err)
+	var ca []byte
+	var brokerURL, brokerAccess string
+	if ha {
+		brokerURL, ca, brokerAccess = nativeRestoreVault(t, ctx, dir)
+	} else {
+		certificate, brokerCA, err := keybroker.NewEphemeralTLS()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ca = brokerCA
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		brokerAccess = "native-restore-access"
+		broker := keybroker.New(keybroker.Config{Mount: encryption.BrokerMount, Token: brokerAccess, Certificate: certificate}, &nativeTDEStore{records: map[string][]keybroker.Version{}}, nil)
+		defer broker.Close()
+		go func() { _ = broker.Serve(ln) }()
+		brokerURL = "https://" + ln.Addr().String()
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	broker := keybroker.New(keybroker.Config{Mount: encryption.BrokerMount, Token: "native-restore-access", Certificate: certificate}, &nativeTDEStore{records: map[string][]keybroker.Version{}}, nil)
-	defer broker.Close()
-	go func() { _ = broker.Serve(ln) }()
-
 	write := func(path, body string, mode os.FileMode) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(body), mode); err != nil {
@@ -76,7 +92,7 @@ func TestNativeEncryptedRestore(t *testing.T) {
 			}
 		}
 		write(s.Encryption.CAFile, string(ca), 0600)
-		write(s.Encryption.TokenFile, "native-restore-access", 0600)
+		write(s.Encryption.TokenFile, brokerAccess, 0600)
 		files, err := render(s, p, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -87,6 +103,16 @@ func TestNativeEncryptedRestore(t *testing.T) {
 			if file.executable {
 				mode = 0700
 			}
+			if ha {
+				// Relocate the native test's listeners without changing admission.
+				file.content = strings.ReplaceAll(file.content, "pg1-socket-path=", "pg1-port="+s.Postgres.Parameters["port"]+"\npg1-socket-path=")
+				if file.name == "postgresql.conf" {
+					file.content = strings.ReplaceAll(file.content, "port = '5432'", "port = '"+s.Postgres.Parameters["port"]+"'")
+				}
+				if file.name == "backup.pgpass" {
+					file.content = strings.ReplaceAll(file.content, ":5432:", ":*:")
+				}
+			}
 			write(filepath.Join(p.root, file.name), strings.ReplaceAll(file.content, "/usr/bin/pgbackrest", shellQuote(pgbackrest)), mode)
 		}
 	}
@@ -96,8 +122,15 @@ func TestNativeEncryptedRestore(t *testing.T) {
 		s.ServerCert, s.CAPEM = nil, ""
 		s.Postgres.ClientCIDRs = nil
 		s.Encryption.ActiveEntry = entry
-		s.Encryption.BrokerURL = "https://" + ln.Addr().String()
+		if ha {
+			s.Topology = pgspec.TopologyHA
+			s.Postgres.ClientCIDRs = []string{"127.0.0.1/32"}
+			s.Peers = []pgspec.Peer{{Name: "replica", Host: "replica.invalid"}}
+			s.CAPEM, s.ServerCert = testTLS(t)
+			s.Postgres.Parameters = map[string]string{"port": strconv.Itoa(nativeRestorePort(t))}
+		}
 		s.Encryption.CAFile = filepath.Join(p.root, "broker-ca.pem")
+		s.Encryption.BrokerURL = brokerURL
 		s.Encryption.TokenFile = filepath.Join(p.root, "broker-access")
 		s.Backup = &pgspec.Backup{Repository: pgspec.Repository{S3: s3, Path: repositoryPath, Stanza: "native", EncryptionEntry: entry}, ArchiveTimeoutSeconds: 60}
 		return s
@@ -111,6 +144,9 @@ func TestNativeEncryptedRestore(t *testing.T) {
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Env = append(os.Environ(), "PGPASSFILE="+filepath.Join(p.root, "backup.pgpass"))
 		cmd.Env = append(cmd.Env, env...)
+		if ha {
+			cmd.Env = append(cmd.Env, "PGPORT="+s.Postgres.Parameters["port"])
+		}
 		return cmd
 	}
 	run := func(s pgspec.Spec, p paths, binary string, args ...string) {
@@ -122,10 +158,13 @@ func TestNativeEncryptedRestore(t *testing.T) {
 	ctl := filepath.Join(bin, "pg_ctl")
 	start := func(s pgspec.Spec, p paths) *pgx.Conn {
 		t.Helper()
-		// Register before startup, including the failed-start path.
+		listen := ""
+		if ha {
+			listen = "127.0.0.1"
+		}
 		t.Cleanup(func() { _ = exec.Command(ctl, "-D", p.pgdata, "-m", "immediate", "-w", "stop").Run() })
 		log := filepath.Join(p.root, "postgres.log")
-		cmd := command(s, p, ctl, "-D", p.pgdata, "-l", log, "-o", "-c config_file="+filepath.Join(p.root, "postgresql.conf")+" -c listen_addresses=", "-t", "60", "-w", "start")
+		cmd := command(s, p, ctl, "-D", p.pgdata, "-l", log, "-o", "-c config_file="+filepath.Join(p.root, "postgresql.conf")+" -c listen_addresses="+listen, "-t", "60", "-w", "start")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			body, _ := os.ReadFile(log)
 			t.Fatalf("native PostgreSQL startup: %v\n%s\n%s", err, out, body)
@@ -136,6 +175,13 @@ func TestNativeEncryptedRestore(t *testing.T) {
 		}
 		config.Host, config.Port = p.socket, 5432
 		config.User, config.Password, config.Database = s.Superuser.Username, s.Superuser.Password, "postgres"
+		if ha {
+			port, err := strconv.Atoi(s.Postgres.Parameters["port"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.Port = uint16(port)
+		}
 		conn, err := pgx.ConnectConfig(ctx, config)
 		if err != nil {
 			t.Fatal(err)
@@ -161,8 +207,11 @@ func TestNativeEncryptedRestore(t *testing.T) {
 	write(password, s.Superuser.Password, 0600)
 	run(s, p, "/bin/sh", filepath.Join(p.root, "bootstrap-initdb.sh"), "-D", p.pgdata, "-U", s.Superuser.Username, "--pwfile="+password, "--auth=scram-sha-256", "--data-checksums")
 	conn := start(s, p)
-	sql(conn, "CREATE TABLE restore_probe(id integer PRIMARY KEY, marker text)")
-	sql(conn, "INSERT INTO restore_probe VALUES (1, 'native_backup_boundary')")
+	if err := bootstrapRoles(ctx, conn, s); err != nil {
+		t.Fatal(err)
+	}
+	sql(conn, "CREATE TABLE public.restore_probe(id integer PRIMARY KEY, marker text)")
+	sql(conn, "INSERT INTO public.restore_probe VALUES (1, 'native_backup_boundary')")
 	backup(s, p, "stanza-create")
 	backup(s, p, "--type=full", "--start-fast", "backup")
 	// pgBackRest selects time-target backups using whole-second stop times.
@@ -189,14 +238,14 @@ func TestNativeEncryptedRestore(t *testing.T) {
 	}
 	t.Logf("native backup stop=%s; eligible database clock=%s", time.Unix(stop, 0).UTC().Format(time.RFC3339), eligible.UTC().Format(time.RFC3339Nano))
 	// Both later rows exist only in archived WAL, never in the full backup.
-	sql(conn, "INSERT INTO restore_probe VALUES (2, 'native_pitr_included')")
+	sql(conn, "INSERT INTO public.restore_probe VALUES (2, 'native_pitr_included')")
 	sql(conn, "SELECT pg_create_restore_point('native_boundary')")
 	var target time.Time
 	if err := conn.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&target); err != nil {
 		t.Fatal(err)
 	}
 	sql(conn, "SELECT pg_sleep(0.02)")
-	sql(conn, "INSERT INTO restore_probe VALUES (3, 'native_pitr_excluded')")
+	sql(conn, "INSERT INTO public.restore_probe VALUES (3, 'native_pitr_excluded')")
 	// check switches WAL and waits until it is actually readable from S3.
 	backup(s, p, "check")
 	conn.Close(ctx)
@@ -211,6 +260,9 @@ func TestNativeEncryptedRestore(t *testing.T) {
 		{name: "name", targetName: "native_boundary", want: 2},
 	} {
 		t.Log("restore target:", tc.name)
+		if ha && tc.name != "immediate" {
+			continue
+		}
 		rp := dataPaths(filepath.Join(dir, tc.name))
 		rs := makeSpec(rp, "own", "/target-"+tc.name)
 		rs.Bootstrap = &pgspec.Bootstrap{Method: "restore", Generation: 7, Restore: &pgspec.Restore{Source: s.Backup.Repository, TargetTime: tc.targetTime, TargetName: tc.targetName}}
@@ -242,11 +294,14 @@ func TestNativeEncryptedRestore(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		if err := restored.QueryRow(ctx, "SELECT count(*), max(id) FROM restore_probe").Scan(&count, &maxID); err != nil || count != tc.want || maxID != tc.want {
+		if err := restored.QueryRow(ctx, "SELECT count(*), max(id) FROM public.restore_probe").Scan(&count, &maxID); err != nil || count != tc.want || maxID != tc.want {
 			t.Fatalf("PITR boundary: count=%d max=%d want=%d: %v", count, maxID, tc.want, err)
 		}
-		if err := restored.QueryRow(ctx, "SELECT pg_tde_is_encrypted('restore_probe'::regclass), pg_is_in_recovery()").Scan(&encrypted, &recovering); err != nil || !encrypted || recovering {
+		if err := restored.QueryRow(ctx, "SELECT pg_tde_is_encrypted('public.restore_probe'::regclass), pg_is_in_recovery()").Scan(&encrypted, &recovering); err != nil || !encrypted || recovering {
 			t.Fatalf("encrypted promoted restore: encrypted=%v recovery=%v: %v", encrypted, recovering, err)
+		}
+		if ha {
+			nativeRestoreSeed(t, ctx, dir, rs, rp, restored, materialize, command, start)
 		}
 		var wal string
 		if err := restored.QueryRow(ctx, "SHOW pg_tde.wal_encrypt").Scan(&wal); err != nil || wal != "on" {

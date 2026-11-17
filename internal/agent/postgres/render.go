@@ -164,14 +164,15 @@ func hba(s pgspec.Spec) []string {
 	if s.Postgres.RequireTLS {
 		kind = "hostssl"
 	}
-	if s.Encryption != nil {
-		for _, peer := range s.Peers {
-			lines = append(lines, "hostssl postgres "+s.Replication.Username+" "+peer.Host+" scram-sha-256")
-		}
-	}
 	for _, c := range cidrs {
 		if s.Topology == pgspec.TopologyHA || s.ServerCert != nil {
 			lines = append(lines, "hostssl replication "+s.Replication.Username+" "+c+" scram-sha-256")
+			if s.Encryption != nil {
+				// The seed's metadata session is ordinary SQL, not replication.
+				// Use the replication address admission even while clients are fenced;
+				// peer hostnames would require working reverse DNS.
+				lines = append(lines, "hostssl postgres "+s.Replication.Username+" "+c+" scram-sha-256")
+			}
 		}
 		// Keep remote clients fenced while source storage/system credentials
 		// are present. Local management and replica rebuilds must still work.
