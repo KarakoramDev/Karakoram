@@ -145,7 +145,7 @@ func principalSQL(suffix string) string {
 const encryptionBackupLock int64 = 0x6b6b746465000001
 
 // These are encrypted principal/WAL maps and public provider descriptors, not
-// plaintext keys. Replication needs them before pg_tde_basebackup starts WAL.
+// plaintext keys. Seeding verifies their manifest after native archive extraction.
 const encryptionExportSQL = `
 CREATE SCHEMA IF NOT EXISTS _karakoram;
 REVOKE ALL ON SCHEMA _karakoram FROM PUBLIC;
@@ -362,16 +362,11 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"session=$!\nexec 3>\"$work/in\"\n" +
 		"printf '%s\\n' " + shellQuote(fmt.Sprintf("SELECT pg_catalog.pg_advisory_lock_shared(%d);", encryptionBackupLock)) + " " +
 		shellQuote("SELECT pg_catalog.pg_create_physical_replication_slot('kk_seed_' || pg_catalog.pg_backend_pid()::text, true, true);") + " \"\\\\o $work/files\" " +
-		shellQuote("SELECT name, data FROM _karakoram.tde_bootstrap_files();") + " '\\o' \"\\\\! touch $work/ready\" >&3\n" +
+		shellQuote("SELECT name FROM _karakoram.tde_bootstrap_files();") + " '\\o' \"\\\\! touch $work/ready\" >&3\n" +
 		"while [ ! -f \"$work/ready\" ]; do\n" +
 		"  if ! kill -0 \"$session\" 2>/dev/null; then cat \"$work/metadata.log\" >&2; printf '%s\\n' 'encrypted replica seed failed: metadata session' >&2; exit 1; fi\n" +
 		"  sleep 0.05\n" +
 		"done\n" +
-		"mkdir -p pg_tde\n" +
-		"while IFS='|' read -r name data; do\n" +
-		"  case \"$name\" in 1663_keys|1664_providers|wal_keys|keys_version) ;; *) exit 1 ;; esac\n" +
-		"  printf '%s' \"$data\" | base64 --decode > \"pg_tde/$name\"\n" +
-		"done < \"$work/files\"\n" +
 		// Require native evidence too: fetch reports WAL start/end, but never
 		// launches the background WAL receiver used by stream. Text changes on a
 		// native upgrade fail closed instead of silently changing seed semantics.
@@ -380,6 +375,13 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"if ! grep -q 'write-ahead log start point:' \"$work/native.log\" || ! grep -q 'write-ahead log end point:' \"$work/native.log\" || ! grep -q 'base backup completed' \"$work/native.log\" || grep -q 'background WAL receiver\\|finish streaming' \"$work/native.log\"; then\n" +
 		"  printf '%s\\n' 'encrypted replica seed did not verify fetched native WAL; refusing seed completion' >&2; exit 1\n" +
 		"fi\nprintf '%s\\n' 'encrypted replica seed verified WAL method: fetch' >&2\n" +
+		// Fetch copies the original encrypted WAL and metadata from the native
+		// archive. Unlike stream encryption, it needs no destination key preseed.
+		// PostgreSQL 18's archive extractor must create pg_tde itself.
+		"while IFS= read -r name; do\n" +
+		"  case \"$name\" in 1663_keys|1664_providers|wal_keys|keys_version) ;; *) exit 1 ;; esac\n" +
+		"  if [ ! -f \"pg_tde/$name\" ]; then printf '%s\\n' 'encrypted replica seed is missing native key metadata' >&2; exit 1; fi\n" +
+		"done < \"$work/files\"\n" +
 		"exec 3>&-\nwait \"$session\"\nsession=''\nrm -rf -- \"$work\"\ntrap - EXIT HUP INT TERM\n" +
 		encryptionReceiptScript(p)
 	return script

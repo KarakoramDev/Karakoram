@@ -61,9 +61,10 @@ catalog/key setup only, not user data. New databases inherit `tde_heap`, and
 
 Major-version upgrades of encrypted clusters are refused in v0.5.0 with
 `major-version upgrade of encrypted clusters is not supported in this release; restore a logical copy into a new encrypted cluster`.
-Minor upgrades work. Replica seeding copies encrypted `pg_tde` key metadata from
-the primary before the WAL stream; principal-key rotation waits for running
-backups/seeding because those operations are serialized.
+Minor upgrades work. The native fetched backup copies encrypted `pg_tde` key
+metadata and WAL together; the agent verifies the source metadata manifest after
+extraction rather than precreating the destination directory. Principal-key
+rotation waits for running backups/seeding because these operations are serialized.
 
 ## Dependency package rollouts
 

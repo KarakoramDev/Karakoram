@@ -701,10 +701,14 @@ func TestEncryptedBootstrapLockNotInherited(t *testing.T) {
 func TestEncryptedPhysicalSeedFetchRetainsWAL(t *testing.T) {
 	script := encryptionToolScript(encryptedSpec(), dataPaths("/runtime"), "pg_tde_basebackup")
 	slot := strings.Index(script, "pg_create_physical_replication_slot")
-	export := strings.Index(script, "SELECT name, data FROM _karakoram.tde_bootstrap_files()")
+	export := strings.Index(script, "SELECT name FROM _karakoram.tde_bootstrap_files()")
 	native := strings.Index(script, "if LC_ALL=C ")
 	if slot < 0 || export <= slot || native <= export || !strings.Contains(script, "true, true") || !strings.Contains(script, "set -- \"$@\" --wal-method=fetch") {
 		t.Fatal("fetched WAL must be protected before metadata export and native seeding")
+	}
+	metadata := strings.Index(script, "encrypted replica seed is missing native key metadata")
+	if metadata <= native || strings.Contains(script, "mkdir -p pg_tde") {
+		t.Fatal("native archive extraction must create metadata before its manifest is verified")
 	}
 	if !strings.Contains(script, "encrypted seed requires fetched native WAL, not stream encryption") {
 		t.Fatal("fetch must reject streamed-WAL encryption")

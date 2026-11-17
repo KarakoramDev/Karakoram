@@ -312,7 +312,10 @@ publish completion provenance without running bootstrap SQL.
 
 Encrypted clusters pin **pgBackRest 2.60.0**. pgBackRest page-checksum validation is disabled (`checksum-page=n`) because it sees encrypted pages; PostgreSQL still verifies checksums after decryption on read. Replica seeding uses **`pg_tde_basebackup --wal-method=fetch`** to copy the primary's original encrypted WAL, rather than decrypting and re-encrypting a streamed copy. Archive/restore wrappers handle decrypted WAL in memory-backed temporary storage before repository encryption or local WAL encryption.
 
-Replica seeding copies encrypted `pg_tde` key metadata from the primary first.
+Replica seeding records the primary's encrypted `pg_tde` metadata manifest, then
+lets the native fetched backup create and populate the destination metadata
+directory from its archive. It verifies the expected files before publishing
+completion; precreating that directory conflicts with PostgreSQL 18 extraction.
 While restore clients are fenced, a dedicated TLS rule admits the remote metadata
 session only for database `postgres` and the replication user, with SCRAM and
 a CA-verified member certificate. It uses the same address/CIDR source as
