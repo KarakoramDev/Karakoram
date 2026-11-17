@@ -41,7 +41,7 @@ func ValidateEncryptionUpgrade(old, next *domain.Cluster) error {
 }
 
 // RotateEngineKeys rotates every independent replication group's principal keys.
-// A retry may create another version; previously referenced keys remain available.
+// The reconciler consumes each attempt durably; earlier keys remain available.
 func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 	s, err := load(rc.Cluster)
 	if err != nil {
@@ -54,6 +54,11 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 		}
 		if err = pgAction(ctx, rc, leader.Name, "encryption-rotate", struct{}{}, nil); err != nil {
 			return err
+		}
+		if rc.RotationProgress != nil {
+			if err := rc.RotationProgress(ctx, leader.Name); err != nil {
+				return fmt.Errorf("engine-key rotation completed on member %s but receipt persistence failed: %w", leader.Name, err)
+			}
 		}
 	}
 	return nil

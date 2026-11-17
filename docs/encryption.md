@@ -182,19 +182,29 @@ Or call `POST /clusters/orders/encryption/rotate?namespace=NS` with `{}` in auto
 
 Karakoram rewraps the cluster keyring under the newest KEK version without reading plaintext CRKs, then rotates PostgreSQL principal/server keys or MySQL/PXC InnoDB and binlog engine keys; PXC also runs `ALTER INSTANCE ROTATE GCACHE MASTER KEY`. The CRK itself is not rotated. Keep old KMS versions decryptable while any retained ciphertext requires them; rewrapping current state does not rewrite older control-plane state backups.
 
-Group Replication rotates InnoDB master keys on the primary (the statement is
-replicated) and binlog master keys locally on every member, without lifting
-`super_read_only`. PXC rotates InnoDB, binlog and GCACHE keys on each member
-with `wsrep_on=OFF` on a pinned session, then restores the session setting.
-Successful completion requires all expected GR members ONLINE, or every PXC
-member Primary/Synced with the expected cluster size.
+Group Replication designates exactly one InnoDB executor, which must still be
+the ONLINE primary with the expected server UUID when it executes. Binlog
+master keys rotate locally on every member without lifting `super_read_only`.
+After InnoDB rotation, the primary captures `GTID_EXECUTED`; every expected
+member must execute that barrier within 30 seconds and have no applier worker
+errors. Success also requires the complete expected membership ONLINE.
+PXC rotates InnoDB, binlog and GCACHE keys on each member with `wsrep_on=OFF`
+on a pinned session, then restores the session setting. Success requires every
+PXC member Primary/Synced with the expected cluster size.
 
 The keyring rewrap is committed before engine rotation. If a later rotation or
 membership check fails, the operation and `lastRotation` report Failed, explicitly
 identify the committed KMS key version and include bounded native diagnostics.
-This does not roll back the rewrap or remove old engine keys. After repairing
-member health, submit a new rotation request; another engine-key version is safe
-because earlier versions remain available.
+This does not roll back the rewrap or remove old engine keys. Before any KMS
+rewrap or native rotation, Karakoram atomically persists an attempt-consumed
+checkpoint with Running rotation status. Each request has a single attempt.
+After a control-plane restart or a completion-persistence failure, re-entry
+terminates without repeating side effects: the previous attempt was interrupted
+and its outcome may be partial. The diagnostic retains recorded committed KMS
+version, rewrap count and completed members, including in manual mode; an
+unrecorded result remains unknown. After investigating member health, submit a
+new rotation request (with a new one-time credential in manual mode). Earlier
+engine-key versions remain available.
 PostgreSQL principal-key rotation is serialized with running backups and replica
 seeding and waits for them to finish.
 

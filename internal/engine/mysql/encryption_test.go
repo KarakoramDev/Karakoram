@@ -122,8 +122,14 @@ func TestRotateEncryptionKeysVisitsEveryDataMember(t *testing.T) {
 			old := b.action
 			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
 				if r.URL.Path == "/v1/mysql/"+myspec.ActionRotateEncryption {
-					calls[name]++
-					_, _ = w.Write([]byte("{}"))
+					var request myspec.EncryptionRotationRequest
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Fatal(err)
+					}
+					if request.BarrierGTID == "" {
+						calls[name]++
+					}
+					_ = json.NewEncoder(w).Encode(myspec.EncryptionRotationResponse{ServerUUID: request.ExpectedServerUUID, InnoDBRotated: request.RotateInnoDB, GTIDExecuted: "group:1-9"})
 					return true
 				}
 				return old != nil && old(w, r, name)
@@ -175,7 +181,9 @@ func TestRotationRejectsLostMembershipAndPreservesNativeFailure(t *testing.T) {
 							w.WriteHeader(http.StatusConflict)
 							_ = json.NewEncoder(w).Encode(agentapi.ErrorResponse{Error: "ALTER INSTANCE ROTATE BINLOG MASTER KEY: Error 3785: failed to decrypt the file password"})
 						} else {
-							_, _ = w.Write([]byte("{}"))
+							var request myspec.EncryptionRotationRequest
+							_ = json.NewDecoder(r.Body).Decode(&request)
+							_ = json.NewEncoder(w).Encode(myspec.EncryptionRotationResponse{ServerUUID: request.ExpectedServerUUID, InnoDBRotated: request.RotateInnoDB, GTIDExecuted: "group:1-9"})
 						}
 						return true
 					}
@@ -199,5 +207,96 @@ func TestRotationRejectsLostMembershipAndPreservesNativeFailure(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRotationRequiresBarrierAndDesignatedExecutor(t *testing.T) {
+	for _, failure := range []string{"delayed", "applier", "leadership", "missing-receipt"} {
+		t.Run(failure, func(t *testing.T) {
+			p, rc, b := setup(t, "group")
+			converge(t, p, rc, b)
+			rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "automatic"}
+			old := b.action
+			executors, localRotations, barriers := 0, 0, 0
+			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+				if r.URL.Path != "/v1/mysql/"+myspec.ActionRotateEncryption {
+					return old != nil && old(w, r, name)
+				}
+				var request myspec.EncryptionRotationRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Fatal(err)
+				}
+				if request.ExpectedServerUUID == "" {
+					t.Fatal("missing designated member identity")
+				}
+				if request.RotateInnoDB {
+					executors++
+				}
+				message := ""
+				if request.BarrierGTID != "" {
+					barriers++
+					if request.BarrierGTID != "group:1-9" {
+						t.Fatal("incorrect primary barrier", request.BarrierGTID)
+					}
+					if barriers == 2 {
+						if failure == "delayed" {
+							message = "rotation GTID barrier timed out: member has not applied primary rotation"
+						} else if failure == "applier" {
+							message = "rotation applier worker error 1290: native applier failure"
+						}
+					}
+				} else {
+					localRotations++
+					if failure == "leadership" && request.RotateInnoDB {
+						message = "designated InnoDB executor is SECONDARY, not PRIMARY; rotation not executed"
+					}
+				}
+				if message != "" {
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(agentapi.ErrorResponse{Error: message})
+				} else {
+					_ = json.NewEncoder(w).Encode(myspec.EncryptionRotationResponse{ServerUUID: request.ExpectedServerUUID, InnoDBRotated: request.RotateInnoDB && failure != "missing-receipt", GTIDExecuted: "group:1-9"})
+				}
+				return true
+			}
+			err := p.RotateEngineKeys(t.Context(), rc)
+			want := map[string]string{"delayed": "barrier timed out", "applier": "1290: native applier failure", "leadership": "not PRIMARY", "missing-receipt": "receipt mismatch"}[failure]
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "member") || executors != 1 {
+				t.Fatalf("invalid rotation result: executors=%d err=%v", executors, err)
+			}
+			if failure == "leadership" || failure == "missing-receipt" {
+				if localRotations != 1 || barriers != 0 {
+					t.Fatalf("rotation continued after executor failure: local=%d barriers=%d", localRotations, barriers)
+				}
+			} else if localRotations != 3 || barriers != 2 {
+				t.Fatalf("incorrect barrier verification: local=%d barriers=%d", localRotations, barriers)
+			}
+		})
+	}
+}
+
+func TestRotationStopsAfterMemberReceiptFailure(t *testing.T) {
+	p, rc, b := setup(t, "group")
+	converge(t, p, rc, b)
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "automatic"}
+	calls, receipts := 0, 0
+	old := b.action
+	b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+		if r.URL.Path != "/v1/mysql/"+myspec.ActionRotateEncryption {
+			return old != nil && old(w, r, name)
+		}
+		calls++
+		var request myspec.EncryptionRotationRequest
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		_ = json.NewEncoder(w).Encode(myspec.EncryptionRotationResponse{ServerUUID: request.ExpectedServerUUID, InnoDBRotated: request.RotateInnoDB, GTIDExecuted: "group:1-9"})
+		return true
+	}
+	rc.RotationProgress = func(context.Context, string) error {
+		receipts++
+		return errors.New("checkpoint write failed")
+	}
+	err := p.RotateEngineKeys(t.Context(), rc)
+	if err == nil || !strings.Contains(err.Error(), "receipt persistence failed") || calls != 1 || receipts != 1 {
+		t.Fatalf("rotation continued after unpersisted receipt: calls=%d receipts=%d err=%v", calls, receipts, err)
 	}
 }

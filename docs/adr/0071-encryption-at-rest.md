@@ -38,8 +38,12 @@ Supported engines in v1: `postgres` (PostgreSQL 17 and 18 for `single`, `ha` and
 
 Rotation: the KMS key can be rotated in the KMS at any time; `POST /clusters/{cluster}/encryption/rotate` rewraps every keyring entry under the newest KMS key version without exposing plaintext (Transit `rewrap`) and, for PostgreSQL and MySQL/PXC, rotates the engine master keys online (`pg_tde` new principal/server keys; `ALTER INSTANCE ROTATE INNODB|BINLOG MASTER KEY`). The CRK itself is not rotated in v1: rotating it would require re-encrypting every stored engine key and re-keying every backup repository; the KEK rotation protects the CRK at rest and engine-key rotation limits data-key lifetime.
 
-For Group Replication, InnoDB rotation runs on the primary and replicates; binlog
-master-key rotation is local on every member and does not lift `super_read_only`.
+For Group Replication, exactly one designated member must verify its server UUID
+and current ONLINE PRIMARY role before rotating InnoDB; a leadership change
+fails terminally rather than silently skipping. The statement replicates, and
+the primary captures `GTID_EXECUTED` after executing it. Every expected member
+must execute this barrier within a bounded 30-second wait and have no applier
+worker errors. Binlog rotation is local and does not lift `super_read_only`.
 For PXC, all three rotations (InnoDB, binlog and GCACHE) run per member on one
 pinned SQL connection with `SET SESSION wsrep_on=OFF`, restored before returning
 the connection to the pool. A failed restoration discards the connection.
@@ -48,7 +52,13 @@ Completion requires the expected GR membership ONLINE or every PXC member
 Primary/Synced at the expected cluster size. The KMS rewrap is not rolled back
 if engine rotation or verification fails: the operation, rotation condition and
 `lastRotation` record the committed KMS version and bounded, redacted native
-failure. Retries may create additional engine-key versions; old versions remain
+failure. Before any rewrap or native side effect, the operation checkpoint and
+Running rotation status atomically consume its sole attempt. Completed member
+receipts and committed KMS version/count are checkpointed. Re-entry after a
+crash or completion-persistence failure terminates without repeating side
+effects and reports that the previous attempt was interrupted and the outcome
+may be partial, preserving known committed progress even in manual mode.
+Investigation and a new request are required; old engine-key versions remain
 retained for existing data and backups.
 
 ### Who talks to the KMS

@@ -67,10 +67,15 @@ not automatically converted.
 
 PXC rotates InnoDB, binlog and GCACHE master keys locally on each member with
 session replication disabled, avoiding Galera total-order replication of local
-binlog re-encryption. GR rotates InnoDB keys through the primary and local binlog
-keys on every member without changing `super_read_only`. Both topologies verify
-all expected members after rotation. Old key versions remain available on retry;
-a failed engine rotation does not undo an already committed KMS keyring rewrap.
+binlog re-encryption. GR designates one InnoDB executor, verifies it is still
+the ONLINE primary, and rotates local binlog keys on every member without
+changing `super_read_only`. Every expected member must execute the primary's
+post-rotation GTID barrier within 30 seconds, have no applier worker errors,
+and retain complete ONLINE membership. Both topologies verify all expected
+members after rotation. A durable attempt latch prevents replay after restart:
+an interrupted attempt terminates with a possibly-partial outcome and recorded
+KMS/member progress. A new request is required after investigation; old keys
+remain available and a failure does not undo committed KMS keyring rewraps.
 
 ## Create
 

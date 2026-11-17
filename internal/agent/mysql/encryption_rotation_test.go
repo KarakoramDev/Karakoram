@@ -42,14 +42,18 @@ func TestRotationPinnedSessionAndFences(t *testing.T) {
 				s := coreTestSpec()
 				c := &rotationConnector{groupTestConnector: groupTestConnector{t: t}}
 				want := []string{"ALTER INSTANCE ROTATE INNODB MASTER KEY", "ALTER INSTANCE ROTATE BINLOG MASTER KEY"}
+				request := myspec.EncryptionRotationRequest{}
 				switch topology {
 				case "primary", "secondary":
 					s.GroupReplication = &myspec.GroupReplication{}
-					role := "PRIMARY"
-					if topology == "secondary" {
-						role = "SECONDARY"
+					request.ExpectedServerUUID = "server-1"
+					request.RotateInnoDB = topology == "primary"
+					if request.RotateInnoDB {
+						c.queries = []groupQuery{
+							{contains: "SELECT MEMBER_ROLE", values: []driver.Value{"PRIMARY"}},
+							{contains: "@@GLOBAL.gtid_executed", values: []driver.Value{"group:1-9"}},
+						}
 					}
-					c.queries = []groupQuery{{contains: "SELECT MEMBER_ROLE", values: []driver.Value{role}}}
 					if topology == "secondary" {
 						want = want[1:]
 					}
@@ -58,14 +62,18 @@ func TestRotationPinnedSessionAndFences(t *testing.T) {
 					c.queries = []groupQuery{{contains: "@@SESSION.wsrep_on", values: []driver.Value{true}}}
 					want = append([]string{"SET SESSION wsrep_on=OFF"}, append(want, "ALTER INSTANCE ROTATE GCACHE MASTER KEY", "SET SESSION wsrep_on=ON")...)
 				}
+				c.queries = append([]groupQuery{{contains: "@@server_uuid", values: []driver.Value{"server-1"}}}, c.queries...)
 				if fail {
 					c.fail = "ALTER INSTANCE ROTATE BINLOG MASTER KEY"
 				}
 				db := sql.OpenDB(c)
 				defer db.Close()
-				err := rotateEncryptionKeys(t.Context(), db, s)
+				response, err := rotateEncryptionKeys(t.Context(), db, s, request)
 				if (err != nil) != fail {
 					t.Fatal(err)
+				}
+				if response.ServerUUID != "server-1" || response.InnoDBRotated != (topology != "secondary") {
+					t.Fatalf("incorrect execution receipt: %+v", response)
 				}
 				if fail {
 					if !strings.Contains(rotationDiagnostic(err), "3785") || !strings.Contains(rotationDiagnostic(err), "binlog.000002") {
@@ -99,13 +107,63 @@ func TestRotationDiagnosticBoundedRedacted(t *testing.T) {
 }
 
 func TestRotationDiscardsSessionWhenRestorationFails(t *testing.T) {
-	c := &rotationConnector{groupTestConnector: groupTestConnector{t: t, queries: []groupQuery{{contains: "@@SESSION.wsrep_on", values: []driver.Value{true}}}}, fail: "SET SESSION wsrep_on=ON"}
+	c := &rotationConnector{groupTestConnector: groupTestConnector{t: t, queries: []groupQuery{{contains: "@@server_uuid", values: []driver.Value{"server-1"}}, {contains: "@@SESSION.wsrep_on", values: []driver.Value{true}}}}, fail: "SET SESSION wsrep_on=ON"}
 	db := sql.OpenDB(c)
 	defer db.Close()
 	s := coreTestSpec()
 	s.Galera = &myspec.Galera{}
-	err := rotateEncryptionKeys(t.Context(), db, s)
+	_, err := rotateEncryptionKeys(t.Context(), db, s, myspec.EncryptionRotationRequest{})
 	if err == nil || !strings.Contains(err.Error(), "restore wsrep_on") || c.closed != 1 {
 		t.Fatalf("unsafe session returned to pool: err=%v closed=%d", err, c.closed)
+	}
+}
+
+func TestRotationDesignatedPrimaryChanged(t *testing.T) {
+	s := coreTestSpec()
+	s.GroupReplication = &myspec.GroupReplication{}
+	c := &rotationConnector{groupTestConnector: groupTestConnector{t: t, queries: []groupQuery{
+		{contains: "@@server_uuid", values: []driver.Value{"server-1"}},
+		{contains: "SELECT MEMBER_ROLE", values: []driver.Value{"SECONDARY"}},
+	}}}
+	db := sql.OpenDB(c)
+	defer db.Close()
+	response, err := rotateEncryptionKeys(t.Context(), db, s, myspec.EncryptionRotationRequest{ExpectedServerUUID: "server-1", RotateInnoDB: true})
+	if err == nil || !strings.Contains(err.Error(), "not PRIMARY") || response.InnoDBRotated || response.ServerUUID != "server-1" || len(c.statements) != 0 {
+		t.Fatalf("leadership change accepted: response=%+v err=%v statements=%v", response, err, c.statements)
+	}
+}
+
+func TestRotationBarrierRejectsDelayedOrFailedApplier(t *testing.T) {
+	for _, failure := range []string{"delayed", "applier", "healthy"} {
+		t.Run(failure, func(t *testing.T) {
+			s := coreTestSpec()
+			s.GroupReplication = &myspec.GroupReplication{}
+			timeout := int64(0)
+			if failure != "healthy" {
+				timeout = 1
+			}
+			queries := []groupQuery{
+				{contains: "@@server_uuid", values: []driver.Value{"server-2"}},
+				{contains: "WAIT_FOR_EXECUTED_GTID_SET", values: []driver.Value{timeout}},
+			}
+			if failure == "applier" {
+				queries = append(queries, groupQuery{contains: "replication_applier_status_by_worker", values: []driver.Value{int64(1290), "native applier failure"}})
+			} else {
+				queries = append(queries, groupQuery{contains: "replication_applier_status_by_worker"})
+			}
+			c := &rotationConnector{groupTestConnector: groupTestConnector{t: t, queries: queries}}
+			db := sql.OpenDB(c)
+			defer db.Close()
+			response, err := rotateEncryptionKeys(t.Context(), db, s, myspec.EncryptionRotationRequest{ExpectedServerUUID: "server-2", BarrierGTID: "group:1-9"})
+			if (err != nil) != (failure != "healthy") || len(c.statements) != 0 || response.InnoDBRotated {
+				t.Fatalf("incorrect verification result: response=%+v err=%v statements=%v", response, err, c.statements)
+			}
+			if failure == "delayed" && !strings.Contains(err.Error(), "timed out") {
+				t.Fatal(err)
+			}
+			if failure == "applier" && !strings.Contains(err.Error(), "1290: native applier failure") {
+				t.Fatal(err)
+			}
+		})
 	}
 }

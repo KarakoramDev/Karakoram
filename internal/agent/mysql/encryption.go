@@ -96,6 +96,12 @@ func writeKeyringConfig(s myspec.Spec, url, ca, token string) error {
 func (e *Runner) encryptionRoutes(mux *http.ServeMux, n *agent.Node) {
 	mux.HandleFunc("POST /v1/mysql/"+myspec.ActionRotateEncryption, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		var request myspec.EncryptionRotationRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "invalid rotation request", http.StatusBadRequest)
+			return
+		}
+		var response myspec.EncryptionRotationResponse
 		err := n.WithLock(r.Context(), func(n *agent.Node) error {
 			s, _ := e.state()
 			if !s.Encrypted || s.Role != myspec.RoleData || n.Encryption() == nil || !n.Encryption().Ready() {
@@ -105,7 +111,8 @@ func (e *Runner) encryptionRoutes(mux *http.ServeMux, n *agent.Node) {
 			if err != nil {
 				return err
 			}
-			return rotateEncryptionKeys(r.Context(), db, s)
+			response, err = rotateEncryptionKeys(r.Context(), db, s, request)
+			return err
 		})
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -114,7 +121,7 @@ func (e *Runner) encryptionRoutes(mux *http.ServeMux, n *agent.Node) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("{}\n"))
+		_ = json.NewEncoder(w).Encode(response)
 	})
 }
 
@@ -130,19 +137,49 @@ func encryptionRotationStatements(s myspec.Spec) []string {
 // Session switches must share the connection with every rotation statement.
 // GR's InnoDB rotation is replicated from the primary; binlog keys are local
 // and can be rotated without lifting the secondary's super_read_only fence.
-func rotateEncryptionKeys(ctx context.Context, db *sql.DB, s myspec.Spec) (err error) {
+func rotateEncryptionKeys(ctx context.Context, db *sql.DB, s myspec.Spec, request myspec.EncryptionRotationRequest) (response myspec.EncryptionRotationResponse, err error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return response, err
 	}
 	defer conn.Close()
+	if err = conn.QueryRowContext(ctx, "SELECT @@server_uuid").Scan(&response.ServerUUID); err != nil {
+		return response, err
+	}
+	if request.ExpectedServerUUID != "" && request.ExpectedServerUUID != response.ServerUUID {
+		return response, fmt.Errorf("rotation server identity changed: expected %s, got %s; InnoDB rotation not executed", request.ExpectedServerUUID, response.ServerUUID)
+	}
+	if request.BarrierGTID != "" {
+		if s.GroupReplication == nil {
+			return response, errors.New("rotation barrier requires group replication")
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		defer cancel()
+		var timedOut int
+		if err = conn.QueryRowContext(waitCtx, "SELECT WAIT_FOR_EXECUTED_GTID_SET(?, 30)", request.BarrierGTID).Scan(&timedOut); err != nil {
+			return response, fmt.Errorf("rotation GTID barrier wait failed: %w", err)
+		}
+		var number int
+		var message string
+		err = conn.QueryRowContext(ctx, "SELECT LAST_ERROR_NUMBER,LAST_ERROR_MESSAGE FROM performance_schema.replication_applier_status_by_worker WHERE CHANNEL_NAME='group_replication_applier' AND LAST_ERROR_NUMBER<>0 LIMIT 1").Scan(&number, &message)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return response, fmt.Errorf("rotation applier health unavailable: %w", err)
+		}
+		if err == nil {
+			return response, fmt.Errorf("rotation applier worker error %d: %s", number, message)
+		}
+		if timedOut != 0 {
+			return response, errors.New("rotation GTID barrier timed out: member has not applied primary rotation")
+		}
+		return response, nil
+	}
 	if s.Galera != nil {
 		var enabled bool
 		if err = conn.QueryRowContext(ctx, "SELECT @@SESSION.wsrep_on").Scan(&enabled); err != nil {
-			return err
+			return response, err
 		}
 		if _, err = conn.ExecContext(ctx, "SET SESSION wsrep_on=OFF"); err != nil {
-			return err
+			return response, err
 		}
 		defer func() {
 			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -153,27 +190,45 @@ func rotateEncryptionKeys(ctx context.Context, db *sql.DB, s myspec.Spec) (err e
 			}
 			if _, restoreErr := conn.ExecContext(restoreCtx, "SET SESSION wsrep_on="+value); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("restore wsrep_on: %w", restoreErr))
-				// Never return a session with replication disabled to the pool.
+				// Never return a replication-disabled connection to the pool.
 				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			}
 		}()
 	}
 	statements := encryptionRotationStatements(s)
 	if s.GroupReplication != nil {
-		var role string
-		if err = conn.QueryRowContext(ctx, "SELECT MEMBER_ROLE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid AND MEMBER_STATE='ONLINE'").Scan(&role); err != nil {
-			return fmt.Errorf("rotation requires ONLINE group membership: %w", err)
+		if request.ExpectedServerUUID == "" {
+			return response, errors.New("group rotation requires designated server identity")
 		}
-		if role != "PRIMARY" {
+		if request.RotateInnoDB {
+			var role string
+			if err = conn.QueryRowContext(ctx, "SELECT MEMBER_ROLE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid AND MEMBER_STATE='ONLINE'").Scan(&role); err != nil {
+				return response, fmt.Errorf("designated InnoDB executor is not an ONLINE PRIMARY; rotation not executed: %w", err)
+			}
+			if role != "PRIMARY" {
+				return response, fmt.Errorf("designated InnoDB executor %s is %s, not PRIMARY; rotation not executed", response.ServerUUID, role)
+			}
+		} else {
 			statements = statements[1:]
 		}
 	}
-	for _, statement := range statements {
+	for i, statement := range statements {
 		if _, err = conn.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("%s: %w", statement, err)
+			return response, fmt.Errorf("%s (server %s, InnoDB executed=%t): %w", statement, response.ServerUUID, response.InnoDBRotated, err)
+		}
+		if i == 0 && (s.GroupReplication == nil || request.RotateInnoDB) {
+			response.InnoDBRotated = true
+			if s.GroupReplication != nil {
+				if err = conn.QueryRowContext(ctx, "SELECT @@GLOBAL.gtid_executed").Scan(&response.GTIDExecuted); err != nil {
+					return response, fmt.Errorf("InnoDB rotated but primary GTID barrier unavailable: %w", err)
+				}
+				if response.GTIDExecuted == "" {
+					return response, errors.New("InnoDB rotated but primary GTID barrier is empty")
+				}
+			}
 		}
 	}
-	return nil
+	return response, nil
 }
 
 func rotationDiagnostic(err error) string {

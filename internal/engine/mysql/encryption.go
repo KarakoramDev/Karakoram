@@ -29,7 +29,7 @@ func (p *Core) ValidateEncryption(spec domain.ClusterSpec) error {
 
 // InnoDB rotation replicates from the GR primary. Every member also rotates its
 // local binlog key; PXC performs all rotations with session replication disabled.
-// Retries retain all earlier key versions and may safely create another version.
+// The reconciler durably consumes the attempt before invoking this method.
 func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 	if rc.Cluster.Spec.Encryption == nil {
 		return nil
@@ -43,6 +43,7 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 		return fmt.Errorf("rotation preflight: found %d data members, expected %d", len(members), want)
 	}
 	var expected map[string]string
+	identities := make(map[string]string, len(members))
 	if rc.Cluster.Spec.Topology.Type == "group" {
 		expected = make(map[string]string, len(members))
 		primary := -1
@@ -55,7 +56,11 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 				return fmt.Errorf("rotation preflight on member %s: native server identity unavailable", member.Name)
 			}
 			expected[st.ServerUUID] = member.Name
+			identities[member.Name] = st.ServerUUID
 			if onlinePrimary(st) {
+				if primary >= 0 {
+					return fmt.Errorf("rotation preflight: multiple ONLINE primaries")
+				}
 				primary = i
 			}
 		}
@@ -67,9 +72,28 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 		}
 		members[0], members[primary] = members[primary], members[0]
 	}
-	for _, member := range members {
-		if err := mysqlAction(ctx, rc, member.Name, myspec.ActionRotateEncryption, struct{}{}, nil); err != nil {
+	barrier := ""
+	for i, member := range members {
+		request := myspec.EncryptionRotationRequest{ExpectedServerUUID: identities[member.Name], RotateInnoDB: expected != nil && i == 0}
+		var response myspec.EncryptionRotationResponse
+		if err := mysqlAction(ctx, rc, member.Name, myspec.ActionRotateEncryption, request, &response); err != nil {
 			return fmt.Errorf("engine-key rotation failed on member %s: %w", member.Name, err)
+		}
+		if expected != nil {
+			if response.ServerUUID != request.ExpectedServerUUID || response.InnoDBRotated != request.RotateInnoDB {
+				return fmt.Errorf("engine-key rotation on member %s: executor receipt mismatch (server %s, InnoDB executed=%t)", member.Name, response.ServerUUID, response.InnoDBRotated)
+			}
+			if i == 0 {
+				barrier = response.GTIDExecuted
+				if barrier == "" {
+					return fmt.Errorf("engine-key rotation on member %s: InnoDB executed but GTID barrier unavailable", member.Name)
+				}
+			}
+		}
+		if rc.RotationProgress != nil {
+			if err := rc.RotationProgress(ctx, member.Name); err != nil {
+				return fmt.Errorf("engine-key rotation completed on member %s but receipt persistence failed: %w", member.Name, err)
+			}
 		}
 	}
 	for _, member := range members {
@@ -82,6 +106,14 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 				return fmt.Errorf("rotation verification on member %s: wsrep cluster size %d (expected %d), status %s, local state %s, ready=%t, connected=%t", member.Name, st.ClusterSize, len(members), st.ClusterStatus, st.LocalStateComment, st.Ready, st.Connected)
 			}
 		} else if rc.Cluster.Spec.Topology.Type == "group" {
+			request := myspec.EncryptionRotationRequest{ExpectedServerUUID: identities[member.Name], BarrierGTID: barrier}
+			var response myspec.EncryptionRotationResponse
+			if err := mysqlAction(ctx, rc, member.Name, myspec.ActionRotateEncryption, request, &response); err != nil {
+				return fmt.Errorf("rotation verification on member %s: %w", member.Name, err)
+			}
+			if response.ServerUUID != request.ExpectedServerUUID {
+				return fmt.Errorf("rotation verification on member %s: server identity changed", member.Name)
+			}
 			st, err := live(ctx, rc, member.Name)
 			if err != nil {
 				return fmt.Errorf("rotation verification on member %s: %w", member.Name, err)
