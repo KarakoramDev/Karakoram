@@ -372,6 +372,27 @@ eligible slot cycle recreates it; archived replay alone does not restart streami
 
 ### MySQL and PXC
 
+The per-unlock key-broker bearer is stored with mode `0600` at
+`DATA_DIR/karakoram/kms/broker-token` on the data volume for the unlocked
+session. MySQL/PXC also stores it in
+`SERVER_DIR/lib/plugin/component_keyring_vault.cnf`, in the member's
+container-local, per-version server artifacts under `/opt/karakoram`, outside
+the data volume. PXC's SST script copies that configuration to
+`DATA_DIR/mysql/sst-xb-tmpdir/component_keyring_vault.cnf` on the data volume.
+An interrupted SST can leave this copy until the member next reaches Synced.
+An orderly lock/clear removes `broker-token`, but not the configuration copies.
+
+The bearer is not a KMS credential. It has no TTL and is accepted only by
+that member's loopback broker at `127.0.0.1:8215`; it allows reading, listing,
+writing and soft-deleting the member's engine-key records on the `karakoram`
+mount. Lock/clear, agent restart or member/container restart ends that session:
+the next unlock mints a new bearer and the broker accepts only the new one.
+A database-only restart under the same unlocked agent does not end the session.
+A volume snapshot or detached volume taken while unlocked therefore contains
+a bearer that is useless outside that running member. A process sharing the
+running member's runtime/network namespace is out of scope: it already reaches
+in-memory keys.
+
 Percona 8.4 data members force `encrypt_tmp_files=ON`,
 `innodb_temp_tablespace_encrypt=ON` and
 `innodb_encrypt_online_alter_logs=ON`, together with the other encryption
