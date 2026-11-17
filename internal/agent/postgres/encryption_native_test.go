@@ -159,12 +159,23 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(sqlPath, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := clearEncryptionBootstrapPending(p); err != nil {
+				t.Fatal(err)
+			}
+			if err := beginEncryptionBootstrap(s, p); err != nil {
+				t.Fatal(err)
+			}
+		})
 		if err = os.WriteFile(sqlPath, []byte("SELECT pg_tde_native_missing();\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		err = initializeEncryption(ctx, s, p)
 		var retry *agent.RetryableApplyError
-		if err == nil || errors.As(err, &retry) || !strings.Contains(err.Error(), "42883") || !strings.Contains(err.Error(), "pg_tde_native_missing") {
+		if err == nil || errors.As(err, &retry) || !strings.Contains(err.Error(), "SQLSTATE 42883") || !strings.Contains(err.Error(), "category=required-pg_tde-api-unavailable") || strings.Contains(err.Error(), "pg_tde_native_missing") {
 			t.Fatalf("missing native API did not produce terminal diagnostic: %v", err)
 		}
 		// A repaired rendering resets the failed-attempt receipt.
@@ -175,7 +186,7 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = initializeEncryption(ctx, s, p)
-		if !errors.As(err, &retry) || !strings.Contains(err.Error(), "broker temporarily unavailable") {
+		if !errors.As(err, &retry) || !strings.Contains(err.Error(), "category=native-bootstrap-error") || !strings.Contains(err.Error(), "SQLSTATE P0001") || strings.Contains(err.Error(), "broker temporarily unavailable") {
 			t.Fatalf("transient native error was terminal or silent: %v", err)
 		}
 		if err = os.WriteFile(sqlPath, original, 0600); err != nil {

@@ -70,6 +70,9 @@ func (p *Core) runtimeSpec(rc *engine.Context, m *member) (infra.RuntimeSpec, er
 		prepare = append(prepare, PrepareCommands(s.Upgrade.From)...)
 	}
 	if rc.Cluster.Spec.Encryption != nil {
+		if err := (&Core{}).ValidateEncryption(rc.Cluster.Spec); err != nil {
+			return infra.RuntimeSpec{}, err
+		}
 		for i := range prepare {
 			prepare[i] = strings.ReplaceAll(prepare[i], "percona-pgbackrest='1:2.59.1-1.noble'", "percona-pgbackrest='1:2.60.0-1+4.7.noble'")
 		}
@@ -77,7 +80,8 @@ func (p *Core) runtimeSpec(rc *engine.Context, m *member) (infra.RuntimeSpec, er
 			// PostgreSQL 18.6.1 does not bundle pg_tde in the server package.
 			// Native bootstrap/seed/restore qualification uses pg_tde SQL 2.2,
 			// packaged as 1:2.2.2-1.noble with matching physical-copy/WAL tools.
-			prepare = append(prepare, "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y percona-pg-tde18='1:2.2.2-1.noble' percona-pg-tde18-client='1:2.2.2-1.noble'")
+			pin := qualifiedEncryption18[rc.Cluster.Spec.Version]
+			prepare = append(prepare, "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y percona-pg-tde18='"+pin+"' percona-pg-tde18-client='"+pin+"'")
 		}
 	}
 	if m.Role == "proxy" {

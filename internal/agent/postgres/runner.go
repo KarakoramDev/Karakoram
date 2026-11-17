@@ -493,7 +493,7 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 		changed = append(changed, f.name)
 		if f.name == "bootstrap-encryption.sh" || f.name == "encryption-bootstrap.sql" || f.name == "postgresql.conf" {
 			// A new bootstrap/configuration can repair a deterministic API error.
-			for _, name := range []string{"encryption-bootstrap.exit", "encryption-bootstrap-terminal.json"} {
+			for _, name := range encryptionBootstrapObsoleteFiles {
 				if err = os.Remove(filepath.Join(p.root, name)); err != nil && !os.IsNotExist(err) {
 					return nil, err
 				}

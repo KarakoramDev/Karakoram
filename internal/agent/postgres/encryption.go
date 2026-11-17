@@ -239,10 +239,12 @@ func beginEncryptionPhysicalSeed(s pgspec.Spec, p paths) error {
 }
 
 func clearEncryptionBootstrapPending(p paths) error {
-	if err := os.Remove(filepath.Join(p.root, encryptionBootstrapPending)); err != nil {
-		if os.IsNotExist(err) {
-			return nil
+	for _, name := range encryptionBootstrapObsoleteFiles {
+		if err := os.Remove(filepath.Join(p.root, name)); err != nil && !os.IsNotExist(err) {
+			return err
 		}
+	}
+	if err := os.Remove(filepath.Join(p.root, encryptionBootstrapPending)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	dir, err := os.Open(p.root)
@@ -271,7 +273,11 @@ func encryptionClearPendingScript(p paths) string {
 }
 
 func encryptionClearPendingLockedScript(p paths) string {
-	return "rm -f -- " + shellQuote(filepath.Join(p.root, encryptionBootstrapPending)) + "\nsync " + shellQuote(p.root) + "\n"
+	files := shellQuote(filepath.Join(p.root, encryptionBootstrapPending))
+	for _, name := range encryptionBootstrapObsoleteFiles {
+		files += " " + shellQuote(filepath.Join(p.root, name))
+	}
+	return "rm -f -- " + files + "\nsync " + shellQuote(p.root) + "\n"
 }
 
 // Bootstrap runs a private, socket-only postmaster before the first public start.
@@ -289,7 +295,7 @@ func encryptionBootstrapScript(s pgspec.Spec, p paths) string {
 		"if [ -e " + shellQuote(filepath.Join(p.root, "encryption-bootstrap-terminal.json")) + " ]; then exit 78; fi\n" +
 		"exec >" + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stderr")) + " 2>&1\n" +
 		"stage() { printf '%s\\n' \"$1\" > " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stage")) + "; }\n" +
-		"rm -f -- " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.exit")) + "\n" +
+		"rm -f -- " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.exit")) + " " + shellQuote(filepath.Join(p.root, encryptionBootstrapDiagnosticFile)) + "\n" +
 		"finish() { rc=$?; " + ctl + " -m immediate -w stop 9>&- >/dev/null 2>&1 || :; printf '%s\\n' \"$rc\" > " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.exit")) + "; }\ntrap finish EXIT\ntrap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n" +
 		"stage postmaster-start\n" +
 		// Only the controlling shell may retain the lock after a native fork.
@@ -309,8 +315,7 @@ func encryptionBootstrapScript(s pgspec.Spec, p paths) string {
 		psql + " -d postgres -c 'ALTER DATABASE template0 ALLOW_CONNECTIONS false' 9>&- >/dev/null\n" +
 		"stage postmaster-stop\n" +
 		ctl + " -m fast -w stop 9>&-\ntrap - EXIT HUP INT TERM\n" +
-		encryptionReceiptLockedScript(p) +
-		"rm -f -- " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stage")) + " " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stderr")) + "\n"
+		encryptionReceiptLockedScript(p)
 }
 
 func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
@@ -473,14 +478,14 @@ func initializeEncryption(ctx context.Context, s pgspec.Spec, p paths) error {
 	if message, terminal := encryptionBootstrapFailure(p); terminal {
 		return errors.New(message)
 	}
-	if out, err := command(ctx, "/bin/sh", filepath.Join(p.root, "bootstrap-encryption.sh"), "--no-wait"); err != nil {
+	if _, err := command(ctx, "/bin/sh", filepath.Join(p.root, "bootstrap-encryption.sh"), "--no-wait"); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 75 {
 			return &agent.RetryableApplyError{Err: errors.New("encrypted PostgreSQL bootstrap is in progress")}
 		}
 		message, terminal := encryptionBootstrapFailure(p)
 		if message == "" {
-			message = encryptionBootstrapDiagnostic("encrypted PostgreSQL bootstrap failed: " + err.Error() + "; stage=" + encryptionBootstrapTail(p, "encryption-bootstrap.stage", 128) + "; " + bootstrapDiagnosticPart(string(out), 400) + bootstrapDiagnosticPart(encryptionBootstrapTail(p, "encryption-bootstrap.stderr", 16<<10), 1600) + "; private postmaster: " + bootstrapDiagnosticPart(encryptionBootstrapTail(p, "encryption-bootstrap.log", 8<<10), 1000))
+			message = "encrypted PostgreSQL bootstrap failed; category=local-command-error; origin=local-bootstrap"
 		}
 		if terminal {
 			return errors.New(message)

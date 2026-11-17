@@ -102,13 +102,21 @@ surfaced.
 
   Only while restore clients are fenced, remote encrypted replica metadata sessions receive a dedicated `hostssl postgres` rule for the replication user with SCRAM, `clientcert=verify-ca` and the same address/CIDR source as replication. The seed wrapper presents its member certificate and key, as Patroni replication does. Outside that fence, the existing client rules apply without a redundant metadata rule. No peer-hostname HBA entry or reverse DNS is required. Failed metadata sessions and base backups retain a bounded, redacted native diagnostic in member status/conditions and operation wait messages; seed failures remain retryable rather than inferring deterministic failure from native log text.
 
-  Encrypted initialization retains stage, command output and private-postmaster
-  diagnostics behind bounded redaction and projects them to member conditions and
-  operation messages. Only a completed native attempt with structured SQLSTATE
-  `42883` and PostgreSQL's local `ParseFuncOrColumn` origin for a required `pg_tde`
-  function is terminal. Broker/network/I/O/timeout and unknown failures retry with
-  their latest diagnostic visible; native-looking remote response text does not
-  establish deterministic failure. Successful initialization clears the failure.
+  PostgreSQL 18 encryption is qualified and admitted only on **18.6.1** with
+  **percona-pg-tde18** and **percona-pg-tde18-client**, both pinned to
+  **1:2.2.2-1.noble**, providing extension SQL version **2.2**.
+  PostgreSQL 17 admission is unchanged.
+
+  Encrypted initialization publishes only allowlisted stage, fixed error
+  category/message, SQLSTATE, severity and trusted local origin. Native message
+  text and raw stderr/log tails never enter conditions, operations, events or
+  APIs. Classification retains only the sanitized record and deletes raw output;
+  success removes all bootstrap diagnostics. Only a completed active local
+  attempt with structured SQLSTATE `42883` and PostgreSQL's local
+  `ParseFuncOrColumn` origin for a required `pg_tde` function is terminal.
+  Broker/network/I/O/timeout and unknown failures retry visibly. The local pending
+  marker scopes diagnostics to that attempt; physical recovery invalidates
+  diagnostics and terminal receipts before copying, including failed copies.
 
   Encrypted PostgreSQL defaults `max_slot_wal_keep_size` to 20% of the acknowledged data volume, minimum 1 GiB, unless explicitly configured. It is cluster-wide, not seed-slot-only. Native tests require archived-WAL catch-up without re-seeding and subsequent live streaming after permanent-slot invalidation; seed invalidation must fail closed and release the temporary slot. The shipped Patroni 4.1.5 slot-sync cycle calls `_drop_incorrect_slots` then `_ensure_physical_slots`: it drops eligible desired slots with `wal_status=lost` and recreates missing physical slots ([source, lines 387–409](https://github.com/patroni/patroni/blob/v4.1.5/patroni/postgresql/slots.py#L387-L409), [creation, lines 450–459](https://github.com/patroni/patroni/blob/v4.1.5/patroni/postgresql/slots.py#L450-L459), [cycle, lines 593–608](https://github.com/patroni/patroni/blob/v4.1.5/patroni/postgresql/slots.py#L593-L608)). Paused or ignored slots are excluded from removal.
 

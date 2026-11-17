@@ -13,8 +13,13 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 )
 
+// Each entry qualifies a PostgreSQL release with both matching pg_tde packages.
+var qualifiedEncryption18 = map[string]string{
+	"18.6.1": "1:2.2.2-1.noble",
+}
+
 func (*Core) SupportsEncryption(version string) bool {
-	return major(version) == 17 || major(version) == 18
+	return major(version) == 17 || qualifiedEncryption18[version] != ""
 }
 
 func encryptionObservationReady(rc *engine.Context, report *agentapi.EncryptionStatus) bool {
@@ -26,6 +31,9 @@ func (p *Core) ValidateEncryption(spec domain.ClusterSpec) error {
 		return nil
 	}
 	if !p.SupportsEncryption(spec.Version) {
+		if major(spec.Version) == 18 {
+			return engine.InvalidField("spec.encryption", "UnsupportedVersion", "encryption on PostgreSQL 18 requires 18.6.1")
+		}
 		return engine.InvalidField("spec.encryption", "UnsupportedVersion", "spec.encryption requires PostgreSQL 17 or 18; version %s is not supported", spec.Version)
 	}
 	return nil

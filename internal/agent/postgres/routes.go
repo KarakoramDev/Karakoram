@@ -510,21 +510,28 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 		defer cancel()
 		var out pgspec.StatusResponse
 		err := n.WithLock(ctx, func(locked *agent.Node) error {
+			// A failed first Apply has no published configuration yet. The
+			// pending marker is local provenance that the encrypted wrapper ran;
+			// report it independently of spec decoding or broker readiness.
+			out.BootstrapError, out.BootstrapFailed = encryptionBootstrapFailure(dataPaths(locked.DataDir()))
+			if out.BootstrapFailed {
+				// Patroni retries its wrapper independently of configuration pulls.
+				if err := durableJSON(filepath.Join(dataPaths(locked.DataDir()).root, "encryption-bootstrap-terminal.json"), true); err != nil {
+					return err
+				}
+			}
 			s, err := decodeSpec(locked.Config())
 			if err != nil {
+				if out.BootstrapError != "" {
+					return nil
+				}
 				return err
 			}
+			diagnostic, terminal := out.BootstrapError, out.BootstrapFailed
 			out = e.status(ctx, s, dataPaths(locked.DataDir()))
 			out.RetirementStopped = retirementStopped(locked, s, dataPaths(locked.DataDir()))
-			if s.Encryption != nil && !out.Running {
-				out.BootstrapError, out.BootstrapFailed = encryptionBootstrapFailure(dataPaths(locked.DataDir()))
-				if out.BootstrapFailed {
-					// Patroni retries its wrapper independently of configuration pulls.
-					// Preserve the completed native proof and stop rerunning that SQL.
-					if err := durableJSON(filepath.Join(dataPaths(locked.DataDir()).root, "encryption-bootstrap-terminal.json"), true); err != nil {
-						return err
-					}
-				}
+			if !out.Running {
+				out.BootstrapError, out.BootstrapFailed = diagnostic, terminal
 			}
 			if usesPatroni(s) && s.Role == pgspec.RoleData {
 				states, maintenance := locked.Snapshot()

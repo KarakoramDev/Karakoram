@@ -571,6 +571,11 @@ func TestEncryptedConcurrentBootstrap(t *testing.T) {
 	if err != nil || string(got) != "status\nstart\nstop\n" {
 		t.Fatalf("concurrent bootstrap touched the postmaster: %q %v", got, err)
 	}
+	for _, name := range encryptionBootstrapObsoleteFiles {
+		if _, err := os.Stat(filepath.Join(p.root, name)); !os.IsNotExist(err) {
+			t.Fatalf("successful bootstrap retained output %s: %v", name, err)
+		}
+	}
 	// Even stale pending provenance must not override a completion receipt.
 	write(filepath.Join(p.root, encryptionBootstrapPending), "true\n")
 	if err := os.Remove(script); err != nil {

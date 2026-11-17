@@ -36,16 +36,16 @@ package from a fixed pathname writable by the runtime user.
 
 ## Encryption at rest
 
-New PostgreSQL **17/18** clusters support `spec.encryption` for single, HA and
-distributed/Citus topologies; PostgreSQL 16 rejects it. `pg_tde` encrypts user
+New PostgreSQL **17 / 18.6.1** clusters support `spec.encryption` for single, HA and
+distributed/Citus topologies; PostgreSQL 16 and unqualified PostgreSQL 18 releases reject it. `pg_tde` encrypts user
 tables/indexes/TOAST and WAL, but system catalogs (including `pg_statistic` value
 samples) and executor spill files in `pgsql_tmp` remain plaintext. Replicas use
 `pg_tde_basebackup --wal-method=fetch`, with a temporary replication slot retaining the primary's original encrypted WAL. Encrypted clusters pin pgBackRest **2.60.0**
 and disable its page-checksum validation (`checksum-page=n`); PostgreSQL still
 verifies checksums on read after decryption.
 
-Encrypted 18.6.1 preparation additionally pins `percona-pg-tde18` and its client
-tools to **1:2.2.2-1.noble** (extension SQL **2.2**); the server package alone does
+Encrypted 18.6.1 preparation additionally pins `percona-pg-tde18` and
+`percona-pg-tde18-client` to **1:2.2.2-1.noble** (extension SQL **2.2**); the server package alone does
 not install them. Native bootstrap, replica seeding/promotion, restore and
 slot/archive recovery are qualified on 17.11.1 and 18.6.1.
 
@@ -64,10 +64,14 @@ stops it. The first public start already encrypts WAL; bootstrap WAL contains
 catalog/key setup only, not user data. New databases inherit `tde_heap`, and
 `pg_tde.enforce_encryption` rejects plain heap tables.
 
-Bootstrap failures expose their stage and bounded, redacted native diagnostics
-through member bootstrap conditions and the operation message. Missing required
-`pg_tde` functions proven by PostgreSQL's structured local `42883` diagnostic fail
-the operation; transient and unknown failures keep retrying visibly. See
+Bootstrap failures expose only allowlisted stage, fixed category/message,
+SQLSTATE, severity and trusted local origin through member bootstrap conditions
+and operation messages. Native message text and raw stderr/log tails are never
+published; classification deletes raw output and retains only a sanitized record.
+Success deletes all bootstrap output. Missing required `pg_tde` functions proven
+by PostgreSQL's structured local `42883` diagnostic fail the operation; transient
+and unknown failures keep retrying visibly. Physical recovery invalidates local
+bootstrap diagnostics even when that recovery fails. See
 [initialization diagnostics](../encryption.md#postgresql-and-supabase).
 
 Major-version upgrades of encrypted clusters are refused in v0.5.0 with

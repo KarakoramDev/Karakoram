@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/postgres/pgspec"
@@ -17,13 +18,19 @@ import (
 )
 
 func TestEncryptedBootstrapOperationFailureAndRecovery(t *testing.T) {
-	for _, terminal := range []bool{false, true} {
+	for _, tc := range []struct {
+		topology string
+		terminal bool
+	}{
+		{"single", false}, {"single", true}, {"ha", false}, {"ha", true},
+	} {
+		terminal := tc.terminal
 		name := "transient"
 		if terminal {
 			name = "deterministic"
 		}
-		t.Run(name, func(t *testing.T) {
-			p, rc, b := setup(t, "single")
+		t.Run(tc.topology+"/"+name, func(t *testing.T) {
+			p, rc, b := setup(t, tc.topology)
 			s := converge(t, p, rc)
 			m := s.data()[0]
 			m.Stage = "deployed"
@@ -44,11 +51,15 @@ func TestEncryptedBootstrapOperationFailureAndRecovery(t *testing.T) {
 			if err = st.UpdateClusterState(t.Context(), rc.Cluster); err != nil {
 				t.Fatal(err)
 			}
-			message := "encrypted PostgreSQL bootstrap failed at principal-key-setup: broker temporarily unavailable"
+			message := "encrypted PostgreSQL bootstrap failed at principal-key-setup; category=native-bootstrap-error; origin=local-bootstrap; SQLSTATE XX000; severity=ERROR"
 			if terminal {
-				message = "encrypted PostgreSQL bootstrap failed at principal-key-setup: SQLSTATE 42883: function pg_tde_native_missing() does not exist"
+				message = "encrypted PostgreSQL bootstrap failed at principal-key-setup; category=required-pg_tde-api-unavailable; origin=local-ParseFuncOrColumn; SQLSTATE 42883; severity=ERROR"
 			}
 			b.statusOverrides = map[string]pgspec.StatusResponse{m.Name: {BootstrapError: message, BootstrapFailed: terminal}}
+			// The first encrypted bootstrap failed before any configuration
+			// could be acknowledged. Native evidence must outrank that zero
+			// acknowledgement in both member and operation diagnostics.
+			b.genericOverrides = map[string]agentapi.Status{m.Name: {ConfigVersion: 0, Error: "encrypted PostgreSQL bootstrap failed"}}
 			status, err := p.Status(t.Context(), rc)
 			if err != nil {
 				t.Fatal(err)
@@ -104,10 +115,11 @@ func TestEncryptedBootstrapOperationFailureAndRecovery(t *testing.T) {
 				}
 			}
 			if terminal {
-				observe(domain.PhaseFailed, "pg_tde_native_missing")
+				observe(domain.PhaseFailed, "required-pg_tde-api-unavailable")
 			} else {
-				observe(domain.PhaseRunning, "broker temporarily unavailable")
+				observe(domain.PhaseRunning, "native-bootstrap-error")
 				delete(b.statusOverrides, m.Name)
+				delete(b.genericOverrides, m.Name)
 				// The fixture's native agent reads this shared cluster snapshot.
 				// Resume its real engine convergence loop after the CP restart.
 				current, err := st.GetCluster(t.Context(), rc.Cluster.Ref())

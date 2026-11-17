@@ -5,22 +5,41 @@ package postgres
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
-	"github.com/KarakoramDev/Karakoram/internal/redact"
 	"golang.org/x/sys/unix"
 )
 
 const encryptionDiagnosticLimit = 4096
 
-var bootstrapURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>]+`)
+const encryptionBootstrapDiagnosticFile = "encryption-bootstrap-diagnostic.json"
+
+var bootstrapSQLState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
+// No native message, detail, context, stderr or log text crosses this boundary.
+// Even a PostgreSQL primary error can contain a broker response or credentials.
+type bootstrapDiagnostic struct {
+	Stage      string `json:"stage"`
+	Completed  bool   `json:"completed"`
+	State      string `json:"sqlstate,omitempty"`
+	Severity   string `json:"severity,omitempty"`
+	MissingAPI bool   `json:"missing_api,omitempty"`
+}
+
+var encryptionBootstrapObsoleteFiles = []string{
+	"encryption-bootstrap.stage", "encryption-bootstrap.exit",
+	"encryption-bootstrap.stderr", "encryption-bootstrap.log",
+	"encryption-bootstrap-native.json", encryptionBootstrapDiagnosticFile,
+	"encryption-bootstrap-terminal.json",
+}
 
 // Read only regular, owner-local diagnostic files, never symlinks or pipes.
-// Read a complete bounded suffix before redacting, then cap the public message.
+// Native text is read only for classification, never for publication.
 func encryptionBootstrapTail(p paths, name string, limit int64) string {
 	fd, err := unix.Open(filepath.Join(p.root, name), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -51,66 +70,81 @@ func encryptionBootstrapTail(p paths, name string, limit int64) string {
 	return strings.TrimSpace(string(data))
 }
 
-func encryptionBootstrapDiagnostic(text string) string {
-	// Omit URLs entirely: pg_tde can print broker response endpoints and queries.
-	text = redact.Diagnostic(bootstrapURL.ReplaceAllString(text, "[redacted URL]"))
-	if len(text) > encryptionDiagnosticLimit {
-		text = text[:encryptionDiagnosticLimit-3] + "..."
-	}
-	return text
-}
-
 func encryptionBootstrapFailure(p paths) (string, bool) {
+	// Patroni can run the wrapper outside the node's apply lock. Never classify
+	// or remove logs while that wrapper or a physical seed owns this lock.
+	lock, err := os.OpenFile(filepath.Join(p.root, encryptionBootstrapLock), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return "", false
+	}
+	defer lock.Close()
+	locked := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil
+	if locked {
+		defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+	}
 	if _, err := os.Stat(filepath.Join(p.root, encryptionBootstrapReceipt)); err == nil {
 		return "", false
 	}
-	code := encryptionBootstrapTail(p, "encryption-bootstrap.exit", 16)
-	completed := code != "" && code != "0"
+	if _, err := os.Stat(filepath.Join(p.root, encryptionBootstrapPending)); err != nil {
+		return "", false
+	}
+	var diagnostic bootstrapDiagnostic
+	if locked {
+		_ = json.Unmarshal([]byte(encryptionBootstrapTail(p, encryptionBootstrapDiagnosticFile, 4096)), &diagnostic)
+	}
 	stage := encryptionBootstrapTail(p, "encryption-bootstrap.stage", 128)
-	switch stage {
+	if stage != "" {
+		diagnostic.Stage = stage
+		code := encryptionBootstrapTail(p, "encryption-bootstrap.exit", 16)
+		if code == "" || !locked {
+			// A new attempt cleared its exit/record before starting. Do not
+			// carry the previous attempt's SQLSTATE or terminal classification.
+			diagnostic = bootstrapDiagnostic{Stage: stage}
+		}
+		diagnostic.Completed = locked && code != "" && code != "0"
+		if diagnostic.Completed {
+			for _, line := range strings.Split(encryptionBootstrapTail(p, "encryption-bootstrap-native.json", 16<<10), "\n") {
+				var record struct {
+					State    string `json:"state_code"`
+					Severity string `json:"error_severity"`
+					Message  string `json:"message"`
+					Function string `json:"func_name"`
+				}
+				if json.Unmarshal([]byte(line), &record) != nil || !bootstrapSQLState.MatchString(record.State) || record.Severity != "ERROR" && record.Severity != "FATAL" {
+					continue
+				}
+				diagnostic.State, diagnostic.Severity = record.State, record.Severity
+				if stage == "principal-key-setup" && record.State == "42883" && record.Function == "ParseFuncOrColumn" && strings.HasPrefix(record.Message, "function pg_tde_") {
+					diagnostic.MissingAPI = true
+					break
+				}
+			}
+		}
+	}
+	switch diagnostic.Stage {
 	case "postmaster-start", "principal-key-setup", "template1-extension", "template0-extension", "postmaster-stop":
 	default:
 		return "", false
 	}
-	stderr := encryptionBootstrapTail(p, "encryption-bootstrap.stderr", 16<<10)
-	// Classify structured postmaster SQLSTATEs, never stderr or remote response text.
-	// 42883/ParseFuncOrColumn proves the local SQL parser could not resolve an API.
-	// The same configured extension cannot repair that on a later broker retry.
-	terminal := false
-	native := ""
-	for _, line := range strings.Split(encryptionBootstrapTail(p, "encryption-bootstrap-native.json", 16<<10), "\n") {
-		var record struct {
-			State    string `json:"state_code"`
-			Severity string `json:"error_severity"`
-			Message  string `json:"message"`
-			Function string `json:"func_name"`
-		}
-		if json.Unmarshal([]byte(line), &record) != nil || record.Severity != "ERROR" && record.Severity != "FATAL" {
-			continue
-		}
-		native += "; SQLSTATE " + record.State + ": " + record.Message
-		if completed && stage == "principal-key-setup" && record.State == "42883" && record.Function == "ParseFuncOrColumn" && strings.HasPrefix(record.Message, "function pg_tde_") {
-			terminal = true
+	terminal := diagnostic.Completed && diagnostic.Stage == "principal-key-setup" && diagnostic.State == "42883" && diagnostic.MissingAPI
+	if diagnostic.Completed {
+		// Persist only allowlisted fields before removing all raw output. Failed
+		// persistence must not leave credentials in the original files either.
+		_ = durableJSON(filepath.Join(p.root, encryptionBootstrapDiagnosticFile), diagnostic)
+		for _, name := range []string{"encryption-bootstrap.stderr", "encryption-bootstrap.log", "encryption-bootstrap-native.json"} {
+			_ = os.Remove(filepath.Join(p.root, name))
 		}
 	}
-	message := "encrypted PostgreSQL bootstrap failed at " + stage
-	if !completed {
-		message = "encrypted PostgreSQL bootstrap pending at " + stage
+	status, category, origin := "pending", "bootstrap-in-progress", "local-bootstrap"
+	if diagnostic.Completed {
+		status, category = "failed", "native-bootstrap-error"
 	}
-	message += bootstrapDiagnosticPart(native, 1200)
-	if stderr != "" {
-		message += ": " + bootstrapDiagnosticPart(stderr, 1600)
+	if terminal {
+		category, origin = "required-pg_tde-api-unavailable", "local-ParseFuncOrColumn"
 	}
-	if log := encryptionBootstrapTail(p, "encryption-bootstrap.log", 8<<10); log != "" {
-		message += "; private postmaster: " + bootstrapDiagnosticPart(log, 1000)
+	message := fmt.Sprintf("encrypted PostgreSQL bootstrap %s at %s; category=%s; origin=%s", status, diagnostic.Stage, category, origin)
+	if bootstrapSQLState.MatchString(diagnostic.State) && (diagnostic.Severity == "ERROR" || diagnostic.Severity == "FATAL") {
+		message += "; SQLSTATE " + diagnostic.State + "; severity=" + diagnostic.Severity
 	}
-	return encryptionBootstrapDiagnostic(message), terminal
-}
-
-func bootstrapDiagnosticPart(text string, limit int) string {
-	text = encryptionBootstrapDiagnostic(text)
-	if len(text) > limit {
-		text = text[:limit-3] + "..."
-	}
-	return text
+	return message, terminal
 }

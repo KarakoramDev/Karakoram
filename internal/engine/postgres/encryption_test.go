@@ -296,10 +296,38 @@ func TestEncryptedStatusRequiresUnlockedData(t *testing.T) {
 
 func TestEncryptionVersionSupportMatchesValidation(t *testing.T) {
 	p := New(Options{})
-	for _, version := range []string{"", "16.15.1", "17.11.1", "18.6.1"} {
+	for _, version := range []string{"", "16.15.1", "17.10.1", "17.11.1", "18.4.1", "18.6.1", "18.7.1", "18"} {
 		valid := p.ValidateEncryption(domain.ClusterSpec{Version: version, Encryption: &domain.EncryptionSpec{}}) == nil
 		if p.SupportsEncryption(version) != valid {
 			t.Fatalf("catalog and validation disagree for %q", version)
+		}
+	}
+}
+
+func TestEncryptionPostgres18RequiresQualifiedVersion(t *testing.T) {
+	p := New(Options{})
+	for _, version := range []string{"18", "18.4.1", "18.7.1"} {
+		spec := domain.ClusterSpec{Version: version, Encryption: &domain.EncryptionSpec{}}
+		err := p.ValidateEncryption(spec)
+		if err == nil || !strings.Contains(err.Error(), "encryption on PostgreSQL 18 requires 18.6.1") || p.SupportsEncryption(version) {
+			t.Fatalf("unqualified encrypted version admitted: %s: %v", version, err)
+		}
+		if err := p.ValidateEncryption(domain.ClusterSpec{Version: version}); err != nil {
+			t.Fatalf("plain version changed: %v", err)
+		}
+	}
+	for _, version := range []string{"17.10.1", "17.11.1", "18.6.1"} {
+		if !p.SupportsEncryption(version) {
+			t.Fatalf("qualified catalog capability missing: %s", version)
+		}
+	}
+	p2, rc, _ := setup(t, "single")
+	s := converge(t, p2, rc)
+	rc.Cluster.Spec.Version = "18.4.1"
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+	for _, m := range s.data() {
+		if _, err := p2.runtimeSpec(rc, m); err == nil {
+			t.Fatal("unqualified preparation admitted")
 		}
 	}
 }

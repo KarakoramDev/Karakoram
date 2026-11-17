@@ -133,7 +133,7 @@ Submit the complete `{name, spec}` to `POST /clusters?namespace=NS`. For manual 
 
 | Engine guide | Encryption-supported versions | Topologies |
 | --- | --- | --- |
-| [PostgreSQL](postgres/README.md) (`postgres`) | 17, 18 | `single`, `ha`, `distributed` (Citus) |
+| [PostgreSQL](postgres/README.md) (`postgres`) | 17, 18.6.1 | `single`, `ha`, `distributed` (Citus) |
 | [Supabase](supabase/README.md) (`supabase`) | PostgreSQL 17 | Supported Supabase database topologies |
 | [MySQL](mysql/README.md) (`mysql`) | 8.4 | `single`, `group` |
 | [Percona XtraDB Cluster](mysql/README.md) (`pxc`) | 8.4 | `cluster` |
@@ -305,18 +305,23 @@ Encrypted PostgreSQL 18.6.1 preparation explicitly installs
 Bootstrap, physical replica seeding/promotion, restore and slot/archive recovery
 are natively qualified on 17.11.1 and 18.6.1. PostgreSQL 17's server package pulls
 its encryption extension as a dependency; PostgreSQL 18's does not.
+PostgreSQL 18 encryption is admitted only on **18.6.1** with those exact packages;
+other PostgreSQL 18 versions are refused. PostgreSQL 17 admission is unchanged.
 
 First initialization uses a private socket-only postmaster to install `pg_tde` in `postgres`, `template1` and `template0` and create server/default principal keys, then stops it. The first public start already encrypts WAL; bootstrap WAL contains only catalog/key-setup records, not user data. New databases inherit `tde_heap`, and `pg_tde.enforce_encryption` rejects plain heap tables.
 
-Failed encrypted PostgreSQL initialization reports the failing stage, bounded
-redacted command diagnostics and private-postmaster diagnostics in member
-bootstrap conditions and the operation message. A completed attempt with a
-structured native `42883` (`undefined_function`) from PostgreSQL's local function
-resolver for a required `pg_tde` API fails the operation; retrying the same
-extension cannot supply the missing API. Broker, network, I/O, timeout and
-unclassified native failures remain retryable and expose their latest error.
-Successful initialization clears the bootstrap condition. A changed bootstrap
-script, SQL or PostgreSQL configuration permits a corrected attempt.
+Failed encrypted PostgreSQL initialization reports only an allowlisted stage,
+fixed category/message, SQLSTATE, PostgreSQL severity and trusted local origin in
+member bootstrap conditions and the operation message. Native message text and
+raw stderr/log tails are never published. After classification only the sanitized
+record remains on disk; successful bootstrap removes all diagnostic output.
+A completed active local attempt with structured native `42883`
+(`undefined_function`) from PostgreSQL's local function resolver for a required
+`pg_tde` API fails the operation. Other failures remain visibly retryable.
+Diagnostics require the local pending marker; physical seed/restore invalidates
+them and the terminal receipt before copying, even if the physical attempt fails.
+Successful initialization clears the condition. A changed bootstrap script, SQL
+or PostgreSQL configuration permits a corrected attempt.
 
 The revealed `postgres` superuser can relax `pg_tde.enforce_encryption` or create tables with the plain `heap` access method; such tables stay unencrypted until rewritten with `tde_heap`. Karakoram does not yet report this runtime relaxation; as stated in the threat model, encryption at rest is not protection against SQL administrators.
 
