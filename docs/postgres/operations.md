@@ -517,6 +517,14 @@ correcting the platform/runtime failure, run
 
 The shared `replace-member` operation adds a new monotonically named replica, waits for streaming/DCS catch-up, removes the old [etcd](https://etcd.io/) member, promotes the learner and retires the old runtime/volume. Maintain quorum and spare resource/disk capacity. Failed volume deletion is tracked by the orphan-volume janitor. The internal `reinit-member` operation rebuilds a non-primary replica; it is not a force-promote or arbitrary command endpoint.
 
+When instance inventory reports NotFound and runtime discovery confirms the
+member is absent, status reports `MemberRuntimeAbsent`, naming the member,
+rather than failing cluster observation. It contributes no healthy
+member, primary or DCS evidence. A queued `replace-member` remains claimable
+once existing maintenance settles; fresh survivor and etcd quorum checks still
+govern execution. Platform authentication and transient API failures still fail
+observation rather than being interpreted as member loss.
+
 Terminal replacement failure transfers its existing journal to ordinary
 reconciliation instead of releasing an abandoned operation owner. Before any
 predecessor-retirement intent, recovery removes the unused learner, stops/deletes

@@ -29,6 +29,7 @@ type memberObservation struct {
 	proxyEndpointErr error
 	runtime          *infra.Service
 	runtimeErr       error
+	runtimeAbsent    bool
 	inventory        engine.InstanceInventory
 }
 
@@ -157,6 +158,14 @@ func observeStatusMembers(ctx context.Context, rc *engine.Context, members []*me
 				})
 			}
 			probes.Wait()
+			if runtimeErr == nil && runtime == nil && errors.Is(inventory.Err, infra.ErrNotFound) {
+				// The independent runtime read confirms absence for this member;
+				// inventory/authentication/transient errors are not interchangeable.
+				inventory = engine.InstanceInventory{}
+				// Discard stale logical-endpoint replies, including primary and
+				// etcd evidence, rather than letting an absent runtime vote.
+				sample = memberObservation{err: engine.ErrUnavailable, runtimeAbsent: true}
+			}
 			sample.runtime, sample.runtimeErr, sample.inventory = runtime, runtimeErr, inventory
 			out[i] = sample
 		}()

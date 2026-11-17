@@ -31,6 +31,7 @@ type memberObservation struct {
 type memberInfrastructure struct {
 	service    *infra.Service
 	containers []infra.Container
+	absent     bool
 }
 
 func live(ctx context.Context, rc *engine.Context, name string) (myspec.StatusResponse, error) {
@@ -128,11 +129,25 @@ func observeStatusMembers(ctx context.Context, rc *engine.Context, members []*me
 						value.containers, containersErr = rc.Backend.Containers(probe, m.Name)
 					}()
 					reads.Wait()
+					// Match the shared absent-runtime fallback without another
+					// platform read: only this member's verified absence qualifies.
+					if errors.Is(containersErr, infra.ErrNotFound) && serviceErr == nil && value.service == nil {
+						value.containers, containersErr = nil, nil
+						value.absent = true
+					}
 					return value, errors.Join(serviceErr, containersErr)
 				})
 				out[i].infrastructureObserved = out[i].infrastructureErr == nil
 			}()
 			batch.Wait()
+			if out[i].infrastructure.absent {
+				// A stale endpoint must not supply writer/quorum evidence for a
+				// runtime the platform has confirmed absent in this sweep.
+				out[i].status = myspec.StatusResponse{}
+				out[i].agent = agentapi.Status{}
+				out[i].agentObserved, out[i].nativeObserved = false, false
+				metadataErr, nativeErr = engine.ErrUnavailable, engine.ErrUnavailable
+			}
 			out[i].metadataErr, out[i].nativeErr = metadataErr, nativeErr
 			out[i].err = errors.Join(metadataErr, nativeErr)
 		}()

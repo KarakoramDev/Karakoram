@@ -181,6 +181,9 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 			status.Message += message
 			status.Conditions = append(status.Conditions, domain.Condition{Type: "GaleraMemberEvicted/" + m.Name, Status: "True", Reason: "GaleraInconsistent", Message: message, LastTransitionTime: now(rc)})
 		}
+		if o.infrastructure.absent {
+			status.Conditions = append(status.Conditions, domain.Condition{Type: "MemberRuntimeAbsent", Key: m.Name, Status: "True", Reason: "RuntimeNotFound", Message: "member " + m.Name + " runtime is absent; recover retained storage or replace the member after verifying healthy survivors", LastTransitionTime: now(rc)})
+		}
 		if service == nil || service.Status != infra.StatusRunning && service.Status != infra.StatusActive {
 			member.Health = false
 		}

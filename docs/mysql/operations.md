@@ -900,6 +900,14 @@ the old cluster. Cluster deletion remains available. See
 [the known issue](../limitations.md#mysql-service-and-volume-loss); a fix is
 planned for a later release.
 
+When instance inventory reports NotFound and runtime discovery confirms the
+member is absent, status reports `MemberRuntimeAbsent`, naming the member,
+rather than failing cluster observation. It contributes no healthy
+member or writer evidence. A queued replacement can still be claimed once
+existing maintenance settles; survivor, quorum and storage-safety checks remain
+mandatory. Platform authentication and transient API failures still fail
+observation and must be repaired before recovery can proceed.
+
 A queued `replace-member` waits for the current replacement or other native
 maintenance to settle; queue admission does not interrupt that owner. Inspect
 the operation's message for the waiting reason (including the replacement owner

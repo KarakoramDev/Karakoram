@@ -222,6 +222,9 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 		if observation.runtimeErr != nil {
 			return out, fmt.Errorf("observe PostgreSQL member %s runtime: %w", m.Name, observation.runtimeErr)
 		}
+		if observation.runtimeAbsent {
+			processConditions = append(processConditions, domain.Condition{Type: "MemberRuntimeAbsent", Key: m.Name, Status: "True", Reason: "RuntimeNotFound", Message: "member " + m.Name + " runtime is absent; recover retained storage or replace the member after verifying healthy survivors", LastTransitionTime: now(rc)})
+		}
 		if runtime != nil {
 			member.Autoscaling = runtime.Autoscaling
 		}
