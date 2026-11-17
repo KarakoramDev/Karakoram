@@ -8,6 +8,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+	"github.com/KarakoramDev/Karakoram/internal/infra"
 	"sort"
 	"time"
 )
@@ -296,9 +297,13 @@ func preflightGaleraEvictionReplacement(ctx context.Context, rc *engine.Context,
 		return nil
 	}
 	ctx = freshMySQLReads(ctx)
-	// Confirmed volume loss has separate replacement authority and cannot
-	// supply target status. It still requires every peer/donor proof below.
-	if !old.ConfirmedVolumeLost {
+	// Neither confirmed volume loss nor identity-confirmed runtime absence can
+	// supply target status. Both still require every peer/donor proof below.
+	absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, old.Name, old.ServiceID)
+	if err != nil {
+		return fmt.Errorf("waiting for runtime identity of replacement target %s before allocating a replacement: %w: %w", old.Name, engine.ErrUnavailable, err)
+	}
+	if !old.ConfirmedVolumeLost && !absent {
 		status, err := live(ctx, rc, old.Name)
 		if err != nil {
 			return fmt.Errorf("waiting for fresh status of replacement target %s before allocating a replacement: %w: %w", old.Name, engine.ErrUnavailable, err)
@@ -313,7 +318,11 @@ func preflightGaleraEvictionReplacement(ctx context.Context, rc *engine.Context,
 		if peer.Name == old.Name {
 			continue
 		}
-		status, err := live(ctx, rc, peer.Name)
+		status, err := donorStatus(ctx, rc, peer)
+		if err != nil {
+			unavailable = append(unavailable, peer.Name)
+			continue
+		}
 		if err == nil && status.GaleraEvicted {
 			evicted = append(evicted, peer.Name)
 			continue

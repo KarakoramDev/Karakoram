@@ -663,3 +663,66 @@ func TestReformationSeedDeletedAfterSelectionIsNotBootstrapped(t *testing.T) {
 		}
 	}
 }
+
+type replacementIdentityBackend struct {
+	*fakeBackend
+	member string
+	err    error
+}
+
+func (b replacementIdentityBackend) GetServiceByID(ctx context.Context, name, id string) (*infra.Service, error) {
+	if name == b.member {
+		return nil, b.err
+	}
+	return b.fakeBackend.GetService(ctx, name)
+}
+
+func TestPXCReplacementPreflightFencesRuntimeIdentities(t *testing.T) {
+	for _, scenario := range []string{"absent-target", "unavailable-peer", "absent-peer-stale-endpoint", "target-identity-error", "peer-identity-error"} {
+		t.Run(scenario, func(t *testing.T) {
+			p, rc, b := setupPXC(t)
+			converge(t, p, rc, b)
+			s, err := load(rc.Cluster)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, peer := s.data()[0], s.data()[1]
+			s.Formation.Seed = target.Name
+			identity := replacementIdentityBackend{fakeBackend: b, member: target.Name}
+			if strings.HasPrefix(scenario, "peer-") || scenario == "absent-peer-stale-endpoint" {
+				identity.member = peer.Name
+				st := b.native[target.Name]
+				st.GaleraEvicted = true
+				b.native[target.Name] = st
+			}
+			if strings.HasSuffix(scenario, "identity-error") {
+				identity.err = errors.New("identity lookup unavailable")
+			}
+			rc.Backend = identity
+			prior := b.action
+			targetCalls := 0
+			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+				if name == target.Name && r.URL.Path == "/v1/mysql/"+myspec.ActionStatus {
+					targetCalls++
+					if identity.member == target.Name {
+						http.Error(w, "runtime unavailable", http.StatusServiceUnavailable)
+						return true
+					}
+				}
+				if scenario == "unavailable-peer" && name == peer.Name && r.URL.Path == "/v1/mysql/"+myspec.ActionStatus {
+					http.Error(w, "peer unavailable", http.StatusServiceUnavailable)
+					return true
+				}
+				return prior != nil && prior(w, r, name)
+			}
+			err = preflightGaleraEvictionReplacement(t.Context(), rc, s, target)
+			if scenario == "absent-target" {
+				if err != nil || s.Formation.Seed == target.Name || s.Formation.Seed == "" || targetCalls != 0 {
+					t.Fatalf("absent target not admitted with present donor: seed=%s calls=%d err=%v", s.Formation.Seed, targetCalls, err)
+				}
+			} else if !errors.Is(err, engine.ErrUnavailable) || s.Formation.Seed != target.Name {
+				t.Fatalf("unproven participant admitted or donor changed: seed=%s err=%v", s.Formation.Seed, err)
+			}
+		})
+	}
+}

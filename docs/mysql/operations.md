@@ -916,6 +916,11 @@ action, and no continuity boundary is certified past the proof.
 A queued replacement can still be claimed once existing maintenance settles;
 survivor, quorum and storage-safety checks remain mandatory. Authentication,
 identity mismatches and transient API failures still fail observation.
+PXC replacement does not require a status reply from an identity-confirmed
+absent target, even when its storage is retained. Every other data member must
+have a freshly verified runtime identity and be Synced in the Primary component;
+only a proven present survivor can be pinned as SST donor. An unavailable peer
+or identity lookup keeps replacement waiting without allocating a joiner.
 
 A queued `replace-member` waits for the current replacement or other native
 maintenance to settle; queue admission does not interrupt that owner. Inspect
