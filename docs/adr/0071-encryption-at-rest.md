@@ -100,7 +100,20 @@ surfaced.
 
 - **PostgreSQL** (agent renderer): `shared_preload_libraries` includes `pg_tde` (after `citus` for Citus), `pg_tde.cipher=aes_256`, `pg_tde.wal_encrypt=on`, `pg_tde.enforce_encryption=on`, `default_table_access_method=tde_heap`; first initialization runs a private, socket-only postmaster that creates the extension in `template0`, `template1` and `postgres`, a global `vault-v2` key provider pointing at the broker (certificate and token paths relative to the data directory, so copies on other members resolve their own files), and server and default principal keys; the first client-reachable start already encrypts WAL. Patroni uses `pg_tde_basebackup --wal-method=fetch` (the native archive creates and copies encrypted `pg_tde` metadata alongside the original encrypted WAL; the agent verifies the source metadata manifest after extraction without precreating the directory, under a lock that also serializes principal-key rotation and a temporary physical replication slot retaining the original encrypted WAL until session exit) and `pg_tde_rewind`; `archive_command`/`restore_command` wrap pgBackRest in `pg_tde_archive_decrypt`/`pg_tde_restore_encrypt` (decrypted segments exist only in `/dev/shm`). pgBackRest repositories use `repo1-cipher-type=aes-256-cbc` with the derived passphrase, `checksum-page=n` (encrypted pages carry checksums of their plaintext), and pgBackRest 2.60.0 for encrypted clusters (2.59.1 has the weak-subkey defect).
 
-  Only while restore clients are fenced, remote encrypted replica metadata sessions receive a dedicated `hostssl postgres` rule for the replication user with SCRAM, `clientcert=verify-ca` and the same address/CIDR source as replication. The seed wrapper presents its member certificate and key, as Patroni replication does. Outside that fence, the existing client rules apply without a redundant metadata rule. No peer-hostname HBA entry or reverse DNS is required. Failed metadata sessions and base backups retain a bounded, redacted native diagnostic in member status/conditions and operation wait messages; seed failures remain retryable rather than inferring deterministic failure from native log text.
+  Only while restore clients are fenced, remote encrypted replica metadata
+  sessions receive a dedicated `hostssl postgres` rule for the replication user
+  with SCRAM, `clientcert=verify-ca` and the replication address/CIDR source.
+  The seed wrapper presents its member certificate, key and CA. Outside that
+  fence, existing client rules apply; no peer-hostname HBA entry or reverse DNS
+  is required. Seed failures use the bootstrap allowlist and one bootstrap
+  condition family: fixed stage/category/origin only, without native text or
+  terminal inference. Raw metadata/base-backup output is captured privately in
+  `/dev/shm`, never emitted to the supervisor, and removed after the attempt.
+  Missing native key metadata and removed required WAL have distinct retryable
+  categories. Removed-WAL failures publish no completion receipt; classification
+  of private native output emits only a fixed marker, not a WAL filename or raw
+  message. Deterministic local-bootstrap evidence takes precedence over seed
+  diagnostics.
 
   PostgreSQL 18 encryption is qualified and admitted only on **18.6.1** with
   **percona-pg-tde18** and **percona-pg-tde18-client**, both pinned to

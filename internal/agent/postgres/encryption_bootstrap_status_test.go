@@ -104,6 +104,9 @@ func TestEncryptionBootstrapHTTPStatus(t *testing.T) {
 					defer cp.Close()
 					ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cp.Certificate().Raw})
 					e := &bootstrapStatusEngine{Runner: New(), publish: publish, applied: make(chan struct{}), handler: make(chan http.Handler, 1)}
+					// A prior retryable seed diagnostic must never displace the
+					// active local bootstrap's deterministic terminal evidence.
+					e.bootstrapError = "encrypted PostgreSQL bootstrap failed at replica-metadata; category=metadata-session-error; origin=local-seed-wrapper"
 					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 					defer cancel()
 					done := make(chan error, 1)

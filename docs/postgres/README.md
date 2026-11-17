@@ -81,6 +81,19 @@ and unknown failures keep retrying visibly. Physical recovery invalidates local
 bootstrap diagnostics even when that recovery fails. See
 [initialization diagnostics](../encryption.md#postgresql-and-supabase).
 
+Replica seed failures share this bootstrap allowlist and condition family.
+Metadata-session, base-backup, fetched-WAL-proof and missing-native-key-metadata
+categories remain retryable and never include native error text. A base backup
+whose required WAL was removed fails closed with the distinct retryable
+`required-wal-removed` category; it cannot publish seed completion receipts.
+The wrapper classifies this privately and emits only a fixed marker, never the
+native WAL filename or error message. Raw seed output
+is captured only in a private `/dev/shm` directory and deleted on success/failure,
+not emitted to supervisor logs. During the restore fence, metadata sessions use
+the replication CIDR rule with SCRAM and `clientcert=verify-ca`; the wrapper
+presents the member certificate, key and CA. Outside the fence normal client
+admission applies. Deterministic local-bootstrap diagnostics retain precedence.
+
 Major-version upgrades of encrypted clusters are refused in v0.5.0 with
 `major-version upgrade of encrypted clusters is not supported in this release; restore a logical copy into a new encrypted cluster`.
 Minor upgrades work. The native fetched backup copies encrypted `pg_tde` key

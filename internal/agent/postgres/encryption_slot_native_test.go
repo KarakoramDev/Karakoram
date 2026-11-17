@@ -435,8 +435,8 @@ func TestNativeEncryptedSlotArchive(t *testing.T) {
 		case <-time.After(2 * time.Minute):
 			t.Fatal("invalidated FETCH seed stalled instead of failing closed")
 		}
-		if !strings.Contains(strings.ToLower(output.String()), "requested wal segment") || !strings.Contains(strings.ToLower(output.String()), "removed") {
-			t.Fatalf("seed failed for something other than native removed-WAL failure:\n%s", output.String())
+		if strings.TrimSpace(output.String()) != "encrypted replica seed failed: required WAL removed" {
+			t.Fatalf("seed did not classify native removed-WAL failure safely:\n%s", output.String())
 		}
 		if slots, err := seedSlotsReleased(ctx, conn); err != nil || slots != 0 {
 			t.Fatalf("invalidated FETCH seed leaked temporary slot: %d: %v", slots, err)

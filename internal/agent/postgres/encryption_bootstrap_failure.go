@@ -131,7 +131,6 @@ func encryptionBootstrapFailure(p paths) (string, bool) {
 	default:
 		return "", false
 	}
-	terminal := diagnostic.Completed && diagnostic.Stage == "principal-key-setup" && diagnostic.State == "42883" && diagnostic.MissingAPI
 	if diagnostic.Completed {
 		// Persist only allowlisted fields before removing all raw output. Failed
 		// persistence must not leave credentials in the original files either.
@@ -140,8 +139,37 @@ func encryptionBootstrapFailure(p paths) (string, bool) {
 			_ = os.Remove(filepath.Join(p.root, name))
 		}
 	}
+	return publishBootstrapDiagnostic(diagnostic)
+}
+
+// Publish fixed, locally selected fields only. Unstructured native seed output
+// cannot supply trusted SQLSTATE/severity fields and is deliberately omitted.
+func publishBootstrapDiagnostic(diagnostic bootstrapDiagnostic) (string, bool) {
 	status, category, origin := "pending", "bootstrap-in-progress", "local-bootstrap"
-	if diagnostic.Completed {
+	seed := true
+	switch diagnostic.Stage {
+	case "replica-metadata":
+		category = "metadata-session-error"
+	case "replica-basebackup":
+		category = "basebackup-error"
+	case "replica-wal-removed":
+		category = "required-wal-removed"
+	case "replica-wal-verification":
+		category = "fetched-wal-proof-missing"
+	case "replica-key-metadata":
+		category = "native-key-metadata-missing"
+	case "replica-target":
+		category = "seed-target-missing"
+	case "postmaster-start", "principal-key-setup", "template1-extension", "template0-extension", "postmaster-stop":
+		seed = false
+	default:
+		return "", false
+	}
+	terminal := !seed && diagnostic.Completed && diagnostic.Stage == "principal-key-setup" && diagnostic.State == "42883" && diagnostic.MissingAPI
+	if seed {
+		status, origin = "failed", "local-seed-wrapper"
+		diagnostic.State, diagnostic.Severity = "", ""
+	} else if diagnostic.Completed {
 		status, category = "failed", "native-bootstrap-error"
 	}
 	if terminal {

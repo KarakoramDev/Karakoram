@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
-	"github.com/KarakoramDev/Karakoram/internal/redact"
 	"golang.org/x/sys/unix"
 )
 
@@ -93,15 +92,13 @@ func bootstrapRestoreFailed(p paths, process agentapi.ProcessStatus, since time.
 	return json.Unmarshal(data, &receipt) == nil && receipt.ExitCode == 32
 }
 
-// Patroni stays alive while retrying replica creation. A wrapper failure record
-// scopes the preceding native error to its launch, but never proves termination
-// is safe: network, authentication and primary availability can all recover.
+// Patroni retries replica creation without exiting. Publish only exact wrapper
+// markers from this supervisor's configuration epoch; never forward native text
+// or infer terminal failure from a failed seed attempt.
 func patroniSeedFailure(lines []agentapi.LogLine, process agentapi.ProcessStatus, since time.Time) string {
 	if since.IsZero() || process.SupervisorSession == "" || process.Launch == 0 {
 		return ""
 	}
-	var launch uint64
-	var message string
 	bytes := 0
 	for i := len(lines) - 1; i >= max(0, len(lines)-200); i-- {
 		line := lines[i]
@@ -112,31 +109,25 @@ func patroniSeedFailure(lines []agentapi.LogLine, process agentapi.ProcessStatus
 		if line.Timestamp.Before(since) || line.Process != "patroni" || line.Stream != "stderr" || line.SupervisorSession != process.SupervisorSession || line.Launch == 0 || line.Launch > process.Launch {
 			continue
 		}
-		if launch == 0 {
-			switch line.Message {
-			case "encrypted replica seed failed: metadata session", "encrypted replica seed failed: pg_basebackup", "encrypted replica seed did not verify fetched native WAL; refusing seed completion":
-				launch, message = line.Launch, line.Message
-			}
-			continue
+		stage := ""
+		switch line.Message {
+		case "encrypted replica seed failed: metadata session":
+			stage = "replica-metadata"
+		case "encrypted replica seed failed: pg_basebackup":
+			stage = "replica-basebackup"
+		case "encrypted replica seed failed: required WAL removed":
+			stage = "replica-wal-removed"
+		case "encrypted replica seed did not verify fetched native WAL; refusing seed completion":
+			stage = "replica-wal-verification"
+		case "encrypted replica seed is missing native key metadata":
+			stage = "replica-key-metadata"
+		case "encrypted replica seed failed: missing target":
+			stage = "replica-target"
 		}
-		if line.Launch != launch || strings.HasPrefix(line.Message, "encrypted replica seed ") {
-			break
-		}
-		source, _, _ := strings.Cut(line.Message, ":")
-		native := source == "psql" || source == "psql.bin" || source == "pg_basebackup" || source == "pg_basebackup.bin" || source == "pg_tde_basebackup" || source == "pg_tde_basebackup.bin"
-		if native && strings.Contains(line.Message, ": error:") || strings.HasPrefix(line.Message, "ERROR:") || strings.HasPrefix(line.Message, "FATAL:") {
-			fields := strings.Fields(redact.Diagnostic(line.Message))
-			for i, field := range fields {
-				if strings.Contains(field, "://") {
-					fields[i] = "[redacted URL]"
-				}
-			}
-			detail := strings.Join(fields, " ")
-			if len(detail) > 384 {
-				detail = detail[:384] + "..."
-			}
-			return message + "; " + detail
+		if stage != "" {
+			message, _ := publishBootstrapDiagnostic(bootstrapDiagnostic{Stage: stage, Completed: true})
+			return message
 		}
 	}
-	return message
+	return ""
 }

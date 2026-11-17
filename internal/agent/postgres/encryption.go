@@ -355,7 +355,7 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 	// The session owns a temporary physical slot as well as the rotation lock:
 	// fetched WAL must survive checkpoints throughout even a slow base backup.
 	// Session exit drops the slot on success, failure and process-group teardown.
-	script += "if [ -z \"$target\" ]; then exec " + binary + " \"$@\"; fi\n" +
+	script += "if [ -z \"$target\" ]; then printf '%s\\n' 'encrypted replica seed failed: missing target' >&2; exit 1; fi\n" +
 		// Normalize rather than relying on getopt's ordering of duplicate options.
 		"remaining=$#\nwhile [ \"$remaining\" -gt 0 ]; do\n" +
 		"  arg=$1; shift; remaining=$((remaining - 1))\n" +
@@ -373,7 +373,9 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"  esac\n" +
 		"done\nset -- \"$@\" --wal-method=fetch\n" +
 		encryptionClearPendingScript(p) +
-		"work=$(mktemp -d)\nsession=''\n" +
+		// Raw native output is private and memory-backed, never emitted to the
+		// supervisor or stored on a persistent filesystem.
+		"work=$(mktemp -d /dev/shm/karakoram-seed.XXXXXXXX)\nsession=''\n" +
 		"trap 'if [ -n \"$session\" ]; then kill \"$session\" 2>/dev/null || :; wait \"$session\" 2>/dev/null || :; fi; rm -rf -- \"$work\"' EXIT HUP INT TERM\n" +
 		"mkfifo \"$work/in\"\n" +
 		shellQuote(filepath.Join(s.BinDir, "psql")) + " -XqAt -F '|' -v ON_ERROR_STOP=1 --dbname=\"$dsn\"" + shellQuote(metadataOptions) + " < \"$work/in\" > /dev/null 2>\"$work/metadata.log\" &\n" +
@@ -382,14 +384,19 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		shellQuote("SELECT pg_catalog.pg_create_physical_replication_slot('kk_seed_' || pg_catalog.pg_backend_pid()::text, true, true);") + " \"\\\\o $work/files\" " +
 		shellQuote("SELECT name FROM _karakoram.tde_bootstrap_files();") + " '\\o' \"\\\\! touch $work/ready\" >&3\n" +
 		"while [ ! -f \"$work/ready\" ]; do\n" +
-		"  if ! kill -0 \"$session\" 2>/dev/null; then cat \"$work/metadata.log\" >&2; printf '%s\\n' 'encrypted replica seed failed: metadata session' >&2; exit 1; fi\n" +
+		"  if ! kill -0 \"$session\" 2>/dev/null; then printf '%s\\n' 'encrypted replica seed failed: metadata session' >&2; exit 1; fi\n" +
 		"  sleep 0.05\n" +
 		"done\n" +
 		// Require native evidence too: fetch reports WAL start/end, but never
 		// launches the background WAL receiver used by stream. Text changes on a
 		// native upgrade fail closed instead of silently changing seed semantics.
 		"if LC_ALL=C " + binary + " \"$@\" --verbose > \"$work/native.log\" 2>&1; then\n" +
-		"  cat \"$work/native.log\"\nelse\n  rc=$?; cat \"$work/native.log\" >&2; printf '%s\\n' 'encrypted replica seed failed: pg_basebackup' >&2; exit \"$rc\"\nfi\n" +
+		"  :\nelse\n  rc=$?\n" +
+		// Classify privately; publish only a fixed retryable category. Remote
+		// error text is not authority to terminate the bootstrap operation.
+		"  if grep -Eq 'requested WAL segment [0-9A-F]{24} has already been removed' \"$work/native.log\"; then\n" +
+		"    printf '%s\\n' 'encrypted replica seed failed: required WAL removed' >&2\n" +
+		"  else\n    printf '%s\\n' 'encrypted replica seed failed: pg_basebackup' >&2\n  fi\n  exit \"$rc\"\nfi\n" +
 		"if ! grep -q 'write-ahead log start point:' \"$work/native.log\" || ! grep -q 'write-ahead log end point:' \"$work/native.log\" || ! grep -q 'base backup completed' \"$work/native.log\" || grep -q 'background WAL receiver\\|finish streaming' \"$work/native.log\"; then\n" +
 		"  printf '%s\\n' 'encrypted replica seed did not verify fetched native WAL; refusing seed completion' >&2; exit 1\n" +
 		"fi\nprintf '%s\\n' 'encrypted replica seed verified WAL method: fetch' >&2\n" +
@@ -400,7 +407,7 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"  case \"$name\" in 1663_keys|1664_providers|wal_keys|keys_version) ;; *) exit 1 ;; esac\n" +
 		"  if [ ! -f \"pg_tde/$name\" ]; then printf '%s\\n' 'encrypted replica seed is missing native key metadata' >&2; exit 1; fi\n" +
 		"done < \"$work/files\"\n" +
-		"exec 3>&-\nwait \"$session\"\nsession=''\nrm -rf -- \"$work\"\ntrap - EXIT HUP INT TERM\n" +
+		"exec 3>&-\nif ! wait \"$session\"; then printf '%s\\n' 'encrypted replica seed failed: metadata session' >&2; exit 1; fi\nsession=''\nrm -rf -- \"$work\"\ntrap - EXIT HUP INT TERM\n" +
 		encryptionReceiptScript(p)
 	return script
 }

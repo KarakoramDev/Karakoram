@@ -445,6 +445,7 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 			}
 			st := observation.status
 			if !st.Running && st.BootstrapError != "" {
+				member.Health = false
 				message := observationErrorSummary(errors.New(st.BootstrapError))
 				engine.ApplyAgentDiagnostic(&member, message)
 				reason := "NativeBootstrapRetry"
@@ -457,15 +458,6 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 		}
 		if m.Role == "data" {
 			processConditions = append(processConditions, engine.ApplyProcessDiagnostics(&member, observation.agent.Processes, "", now(rc))...)
-			if detail := nativeBootstrapWait(m.Name, observation.status); observation.err == nil && detail != "" {
-				member.Health = false
-				member.Agent.Message = strings.TrimSpace(member.Agent.Message + " " + detail)
-				reason := "NativeBootstrapRetry"
-				if observation.status.BootstrapFailed {
-					reason = "NativeBootstrapFailed"
-				}
-				processConditions = append(processConditions, domain.Condition{Type: "NativeBootstrap/" + m.Name, Status: "False", Reason: reason, Message: detail, LastTransitionTime: now(rc)})
-			}
 		}
 		for _, diagnostic := range proxyProcesses {
 			processConditions = append(processConditions, engine.ApplyProcessDiagnostics(&member, diagnostic.processes, diagnostic.instance, now(rc))...)

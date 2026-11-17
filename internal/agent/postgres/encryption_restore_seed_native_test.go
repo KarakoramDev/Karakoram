@@ -151,17 +151,17 @@ func nativeRestoreSeed(t *testing.T, ctx context.Context, dir string, s pgspec.S
 	t.Logf("old restore-fenced pg_hba control:\n%s", old)
 	reload(old)
 	out, err := seed()
-	if err == nil || !strings.Contains(string(out), "no pg_hba.conf entry") || !strings.Contains(string(out), "encrypted replica seed failed: metadata session") {
+	if err == nil || !strings.Contains(string(out), "encrypted replica seed failed: metadata session") || strings.Contains(string(out), "no pg_hba.conf entry") {
 		t.Fatalf("old hostname rule did not reject native seed: %v\n%s", err, out)
 	}
-	t.Log("FAIL-before control: old hostname pg_hba rejected real seed: no pg_hba.conf entry; encrypted replica seed failed: metadata session")
+	t.Log("FAIL-before control: old hostname pg_hba rejected real seed; only the fixed metadata-session failure marker is published")
 	now := time.Now()
 	var lines []agentapi.LogLine
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		lines = append(lines, agentapi.LogLine{Timestamp: now, Process: "patroni", Stream: "stderr", SupervisorSession: "native", Launch: 1, Message: line})
 	}
 	detail := patroniSeedFailure(lines, agentapi.ProcessStatus{State: "running", SupervisorSession: "native", Launch: 1}, now.Add(-time.Second))
-	if !strings.Contains(detail, "no pg_hba.conf entry") {
+	if !strings.Contains(detail, "category=metadata-session-error") {
 		t.Fatalf("native seed error not surfaced: %q", detail)
 	}
 	t.Logf("new restore-fenced pg_hba:\n%s", fixed)
