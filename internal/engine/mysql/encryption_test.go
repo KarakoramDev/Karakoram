@@ -300,3 +300,74 @@ func TestRotationStopsAfterMemberReceiptFailure(t *testing.T) {
 		t.Fatalf("rotation continued after unpersisted receipt: calls=%d receipts=%d err=%v", calls, receipts, err)
 	}
 }
+
+func TestRotationPreflightsEveryParticipantBeforeAnyRPC(t *testing.T) {
+	for _, topology := range []string{"single", "group", "cluster"} {
+		for _, failure := range []string{"absent", "identity-error", "evicted", "incomplete-membership"} {
+			if topology == "single" && failure == "incomplete-membership" {
+				continue
+			}
+			t.Run(topology+"/"+failure, func(t *testing.T) {
+				var p *Core
+				var rc *engine.Context
+				var b *fakeBackend
+				if topology == "cluster" {
+					p, rc, b = setupPXC(t)
+				} else {
+					p, rc, b = setup(t, topology)
+				}
+				converge(t, p, rc, b)
+				s, err := load(rc.Cluster)
+				if err != nil {
+					t.Fatal(err)
+				}
+				target := s.data()[len(s.data())-1]
+				rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "automatic"}
+				if failure == "absent" || failure == "identity-error" {
+					identity := replacementIdentityBackend{fakeBackend: b, member: target.Name}
+					if failure == "identity-error" {
+						identity.err = errors.New("identity lookup unavailable")
+					}
+					rc.Backend = identity
+				}
+				if failure == "evicted" {
+					st := b.native[target.Name]
+					st.GaleraEvicted = true
+					b.native[target.Name] = st
+				}
+				before, _ := json.Marshal(rc.Cluster.Internal)
+				calls, receipts := 0, 0
+				rc.RotationProgress = func(context.Context, string) error {
+					receipts++
+					return nil
+				}
+				prior := b.action
+				b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+					if r.URL.Path == "/v1/mysql/"+myspec.ActionRotateEncryption {
+						calls++
+						_ = json.NewEncoder(w).Encode(myspec.EncryptionRotationResponse{})
+						return true
+					}
+					if failure == "incomplete-membership" && name == target.Name {
+						if r.URL.Path == "/v1/mysql/"+myspec.ActionGaleraStatus {
+							_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterSize: 1, ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true})
+							return true
+						}
+						if r.URL.Path == "/v1/mysql/"+myspec.ActionStatus {
+							st := b.native[name]
+							st.GroupView = &myspec.GroupView{}
+							_ = json.NewEncoder(w).Encode(st)
+							return true
+						}
+					}
+					return prior != nil && prior(w, r, name)
+				}
+				err = p.RotateEngineKeys(t.Context(), rc)
+				after, _ := json.Marshal(rc.Cluster.Internal)
+				if err == nil || !strings.Contains(err.Error(), "rotation preflight on member "+target.Name) || calls != 0 || receipts != 0 || string(before) != string(after) {
+					t.Fatalf("preflight allowed partial rotation: calls=%d receipts=%d stateChanged=%t err=%v", calls, receipts, string(before) != string(after), err)
+				}
+			})
+		}
+	}
+}

@@ -38,20 +38,44 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 	if err != nil {
 		return err
 	}
+	ctx = freshMySQLReads(ctx)
 	members := s.data()
 	if want := rc.Cluster.Spec.Components.Engine.Replicas; want < 1 || len(members) != want {
 		return fmt.Errorf("rotation preflight: found %d data members, expected %d", len(members), want)
 	}
 	var expected, identities map[string]string
+	statuses := make([]myspec.StatusResponse, len(members))
+	for i, member := range members {
+		if err := donorRuntimePresent(ctx, rc, member); err != nil {
+			return fmt.Errorf("rotation preflight on member %s: runtime identity unavailable: %w", member.Name, err)
+		}
+		st, err := live(ctx, rc, member.Name)
+		if err != nil {
+			return fmt.Errorf("rotation preflight on member %s: %w", member.Name, err)
+		}
+		if st.GaleraEvicted {
+			return fmt.Errorf("rotation preflight on member %s: evicted by Galera", member.Name)
+		}
+		if !st.Online(rc.Cluster.Spec.Provider == myspec.EnginePXC) {
+			return fmt.Errorf("rotation preflight on member %s: expected ONLINE participant, local state %s", member.Name, st.MemberState)
+		}
+		if rc.Cluster.Spec.Provider == myspec.EnginePXC {
+			native, err := galeraStatus(ctx, rc, member.Name)
+			if err != nil {
+				return fmt.Errorf("rotation preflight on member %s: %w", member.Name, err)
+			}
+			if !native.Eligible() || native.ClusterSize != len(members) {
+				return fmt.Errorf("rotation preflight on member %s: expected %d Primary/Synced members, wsrep cluster size %d, status %s, local state %s", member.Name, len(members), native.ClusterSize, native.ClusterStatus, native.LocalStateComment)
+			}
+		}
+		statuses[i] = st
+	}
 	if rc.Cluster.Spec.Topology.Type == "group" {
 		expected = make(map[string]string, len(members))
 		identities = make(map[string]string, len(members))
 		primary := -1
 		for i, member := range members {
-			st, err := live(ctx, rc, member.Name)
-			if err != nil {
-				return fmt.Errorf("rotation preflight on member %s: %w", member.Name, err)
-			}
+			st := statuses[i]
 			if st.ServerUUID == "" {
 				return fmt.Errorf("rotation preflight on member %s: native server identity unavailable", member.Name)
 			}
@@ -66,6 +90,11 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 		}
 		if len(expected) != len(members) {
 			return fmt.Errorf("rotation preflight: group member identities are not unique")
+		}
+		for i, member := range members {
+			if err := verifyRotationGroupMembership(statuses[i], expected); err != nil {
+				return fmt.Errorf("rotation preflight on member %s: %w", member.Name, err)
+			}
 		}
 		if primary < 0 {
 			return fmt.Errorf("engine-key rotation requires an ONLINE primary")
@@ -118,28 +147,35 @@ func (*Core) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 			if err != nil {
 				return fmt.Errorf("rotation verification on member %s: %w", member.Name, err)
 			}
-			if !st.Online(false) || st.GroupView == nil || len(st.GroupView.Members) != len(members) {
-				return fmt.Errorf("rotation verification on member %s: expected %d ONLINE group members, local state %s; complete membership unavailable", member.Name, len(members), st.MemberState)
+			if err := verifyRotationGroupMembership(st, expected); err != nil {
+				return fmt.Errorf("rotation verification on member %s: %w", member.Name, err)
 			}
-			for _, peer := range st.GroupView.Members {
-				if peer.State != "ONLINE" {
-					return fmt.Errorf("rotation verification on member %s: group member %s is %s, expected ONLINE", member.Name, peer.ID, peer.State)
-				}
-				if _, ok := expected[peer.ID]; !ok {
-					return fmt.Errorf("rotation verification on member %s: unexpected group member %s", member.Name, peer.ID)
-				}
+		}
+	}
+	return nil
+}
+
+func verifyRotationGroupMembership(st myspec.StatusResponse, expected map[string]string) error {
+	if !st.Online(false) || st.GroupView == nil || len(st.GroupView.Members) != len(expected) {
+		return fmt.Errorf("expected %d ONLINE group members, local state %s; complete membership unavailable", len(expected), st.MemberState)
+	}
+	for _, peer := range st.GroupView.Members {
+		if peer.State != "ONLINE" {
+			return fmt.Errorf("group member %s is %s, expected ONLINE", peer.ID, peer.State)
+		}
+		if _, ok := expected[peer.ID]; !ok {
+			return fmt.Errorf("unexpected group member %s", peer.ID)
+		}
+	}
+	for id, name := range expected {
+		matches := 0
+		for _, peer := range st.GroupView.Members {
+			if peer.ID == id {
+				matches++
 			}
-			for id, name := range expected {
-				matches := 0
-				for _, peer := range st.GroupView.Members {
-					if peer.ID == id {
-						matches++
-					}
-				}
-				if matches != 1 {
-					return fmt.Errorf("rotation verification on member %s: expected exactly one ONLINE membership entry for member %s (%s), found %d", member.Name, name, id, matches)
-				}
-			}
+		}
+		if matches != 1 {
+			return fmt.Errorf("expected exactly one ONLINE membership entry for member %s (%s), found %d", name, id, matches)
 		}
 	}
 	return nil

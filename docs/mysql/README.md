@@ -76,6 +76,11 @@ members after rotation. A durable attempt latch prevents replay after restart:
 an interrupted attempt terminates with a possibly-partial outcome and recorded
 KMS/member progress. A new request is required after investigation; old keys
 remain available and a failure does not undo committed KMS keyring rewraps.
+Before any engine-key rotation RPC, every participant must have a freshly
+confirmed runtime identity and ONLINE native status. PXC additionally requires
+full Primary/Synced membership and no Galera eviction; GR requires complete
+ONLINE membership. A refused preflight sends no rotation RPC. KMS rewraps still
+precede this engine preflight and remain committed if it refuses the attempt.
 
 ## Create
 
