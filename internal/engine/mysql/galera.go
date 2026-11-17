@@ -242,6 +242,11 @@ func (p *Core) reconcileGaleraFormation(ctx context.Context, rc *engine.Context,
 				continue
 			}
 			st, err := live(ctx, rc, m.Name)
+			if err == nil && st.GaleraEvicted {
+				// A finished launch reset by Galera cannot rejoin safely.
+				// Keep the agent identity fence; explicit replacement owns repair.
+				continue
+			}
 			if err == nil && st.MemberState == "ONLINE" {
 				continue
 			}
@@ -271,4 +276,58 @@ func galeraStopped(ctx context.Context, rc *engine.Context, name string) bool {
 	}
 	process, exists := status.Processes["mysqld"]
 	return exists && process.PID == 0
+}
+
+// Repair only one evicted member at a time, with every other data member
+// proven Synced in the Primary component. The existing final-membership GTID
+// certificate cannot admit a replacement while another old member is evicted.
+func preflightGaleraEvictionReplacement(ctx context.Context, rc *engine.Context, s *state, old *member) error {
+	if rc.Cluster.Spec.Provider != "pxc" {
+		return nil
+	}
+	ctx = freshMySQLReads(ctx)
+	// Confirmed volume loss has separate replacement authority and cannot
+	// supply target status. It still requires every peer/donor proof below.
+	if !old.ConfirmedVolumeLost {
+		status, err := live(ctx, rc, old.Name)
+		if err != nil {
+			return fmt.Errorf("waiting for fresh status of replacement target %s before allocating a replacement: %w: %w", old.Name, engine.ErrUnavailable, err)
+		}
+		if !status.GaleraEvicted {
+			return nil // No changed policy for successfully observed legacy agents.
+		}
+	}
+	var evicted, unavailable []string
+	donor := ""
+	for _, peer := range s.data() {
+		if peer.Name == old.Name {
+			continue
+		}
+		status, err := live(ctx, rc, peer.Name)
+		if err == nil && status.GaleraEvicted {
+			evicted = append(evicted, peer.Name)
+			continue
+		}
+		native, nativeErr := galeraStatus(ctx, rc, peer.Name)
+		if err != nil || status.MemberState != "ONLINE" || nativeErr != nil || !native.Eligible() || peer.Removing || peer.Offline {
+			unavailable = append(unavailable, peer.Name)
+			continue
+		}
+		if donor == "" || peer.Name == s.Formation.Seed {
+			donor = peer.Name
+		}
+	}
+	if len(evicted) != 0 {
+		return engine.Invalid("cannot replace member %s while members %v are also evicted by Galera: replacement requires every other data member Synced in the Primary component; preserve the surviving Primary and dump its data, then restore into a new cluster", old.Name, evicted)
+	}
+	if len(unavailable) != 0 || donor == "" {
+		return fmt.Errorf("waiting to replace member %s: members %v must be Synced in the Primary component before allocating a replacement; no force bootstrap or identity reset is authorized: %w", old.Name, unavailable, engine.ErrUnavailable)
+	}
+	// A historical formation seed may itself be the evicted predecessor.
+	// Pin SST to a freshly proven survivor before admitting the empty member.
+	if s.Formation.Seed != donor {
+		s.Formation.Seed = donor
+		publishRevision(s)
+	}
+	return nil
 }

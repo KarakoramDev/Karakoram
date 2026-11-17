@@ -102,6 +102,9 @@ func galeraDiskUUID(p paths) (string, string, error) {
 	}
 	return uuid, "", nil
 }
+
+var errGaleraEvicted = errors.New("galera state reset outside an unfinished join")
+
 func guardGaleraIdentity(s myspec.Spec, p paths) (galeraIdentity, error) {
 	r, err := readGaleraIdentity(s, p)
 	if err != nil {
@@ -128,7 +131,7 @@ func guardGaleraIdentity(s myspec.Spec, p paths) (galeraIdentity, error) {
 			// SQL state must match it. Server-identity changes stay governed by
 			// the supervisor's own launch authorization.
 			if info, err := os.Lstat(filepath.Join(p.root, galeraUnsyncedMarker)); err != nil || !info.Mode().IsRegular() {
-				return r, errors.New("galera state reset outside an unfinished join")
+				return r, errGaleraEvicted
 			}
 			// Only an unconsumed, recovered-position-bound bootstrap of this
 			// epoch may have set the flag; the launcher still verifies redo

@@ -74,6 +74,9 @@ func (p *Core) replaceMember(ctx context.Context, rc *engine.Context, op *domain
 		if old == nil || old.Role != "data" {
 			return result, engine.Invalid("replacement target must be a MySQL data member")
 		}
+		if err := preflightGaleraEvictionReplacement(ctx, rc, s, old); err != nil {
+			return result, err
+		}
 		identityBarrier, err := preflightIdentityBarrier(ctx, rc, s, old.Name, old.ConfirmedVolumeLost)
 		if err != nil {
 			return result, err

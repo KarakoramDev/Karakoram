@@ -72,10 +72,18 @@ func (e *Runner) status(ctx context.Context) (myspec.StatusResponse, error) {
 		return out, nil
 	}
 	db, err := e.LocalAccessDB(ctx)
-	if err != nil {
-		return out, err
+	if err == nil {
+		err = observeNativeStatus(ctx, db, s, p, &out)
 	}
-	err = observeNativeStatus(ctx, db, s, p, &out)
+	if s.Galera != nil && (err != nil || out.MemberState == "Inconsistent") {
+		if _, identityErr := guardGaleraIdentity(s, p); errors.Is(identityErr, errGaleraEvicted) {
+			// Preserve the refusal as status even after mysqld exits. Never
+			// confuse an unfinished SST with eviction or reset its identity.
+			out.GaleraEvicted = true
+			out.MemberState, out.MemberRole = "Inconsistent", ""
+			return out, nil
+		}
+	}
 	return out, err
 }
 

@@ -172,6 +172,15 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 		if o.infrastructureErr != nil {
 			return status, o.infrastructureErr
 		}
+		if o.err == nil && o.status.GaleraEvicted {
+			member.State, member.Health = "EVICTED", false
+			message := m.Name + " evicted by Galera for inconsistency; replace-member requires all other data members Synced in the Primary component"
+			if status.Message != "" {
+				status.Message += "; "
+			}
+			status.Message += message
+			status.Conditions = append(status.Conditions, domain.Condition{Type: "GaleraMemberEvicted/" + m.Name, Status: "True", Reason: "GaleraInconsistent", Message: message, LastTransitionTime: now(rc)})
+		}
 		if service == nil || service.Status != infra.StatusRunning && service.Status != infra.StatusActive {
 			member.Health = false
 		}

@@ -207,6 +207,9 @@ type StatusResponse struct {
 	Version          string       `json:"version"`
 	DataIdentity     DataIdentity `json:"dataIdentity"`
 	PhysicalIdentity string       `json:"physicalIdentity,omitempty"`
+	// GaleraEvicted is affirmative agent-owned evidence of a state reset
+	// outside an unfinished join. Absence retains legacy startup behavior.
+	GaleraEvicted bool `json:"galeraEvicted,omitempty"`
 }
 
 // Online accepts raw Galera status only when the agent has established a
@@ -214,7 +217,7 @@ type StatusResponse struct {
 // Control-plane Galera observations are already normalized to ONLINE and use
 // the proxy-selected role instead of Galera's multi-primary role.
 func (s StatusResponse) Online(galera bool) bool {
-	return s.MemberState == "ONLINE" || galera && s.MemberState == "Synced" && s.MemberRole == "PRIMARY"
+	return !s.GaleraEvicted && (s.MemberState == "ONLINE" || galera && s.MemberState == "Synced" && s.MemberRole == "PRIMARY")
 }
 
 func (s StatusResponse) WriterEligible(galera bool) bool {
