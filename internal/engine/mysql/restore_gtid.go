@@ -55,6 +55,18 @@ func reloadRestoreGTIDMembers(ctx context.Context, rc *engine.Context, s *state)
 	return nil
 }
 
+// An import creates a service identity, not a running agent. A never-deployed
+// proxy cannot serve clients; the persisted RestoreGTIDFence makes its first
+// MemberConfig agent-only until release. Keep in-flight deployments and prior
+// runtimes in the fence protocol: they may already have a live ProxySQL process.
+// Retain submitted runtime hashes too, even if a failed first rollout returned
+// to imported: that agent may have started and acquired a persistent stop hold.
+func pxcProxyFenceParticipant(m *member) bool {
+	return m.Role == "proxy" && m.ServiceID != "" && !m.Removing &&
+		(m.Stage != "planned" && m.Stage != "imported" || m.Initialized ||
+			m.RuntimeRecovery.Deployed || m.DeployOp != nil || m.ProxyRuntimeHash != "")
+}
+
 func fencePXCRestoreClients(ctx context.Context, rc *engine.Context, s *state, owner string) (bool, error) {
 	if s.RestoreGTIDFence != owner {
 		s.RestoreGTIDFence = owner
@@ -64,7 +76,7 @@ func fencePXCRestoreClients(ctx context.Context, rc *engine.Context, s *state, o
 		}
 	}
 	for _, m := range s.Members {
-		if m.Role != "proxy" || m.ServiceID == "" || m.Removing {
+		if !pxcProxyFenceParticipant(m) {
 			continue
 		}
 		a, err := rc.Agents.Dial(ctx, rc.Cluster.Ref(), m.Name)
@@ -143,7 +155,7 @@ func releaseRestoreGTIDFence(ctx context.Context, rc *engine.Context, s *state, 
 		return releaseErr
 	}
 	for _, m := range s.Members {
-		if m.Role != "proxy" || m.ServiceID == "" || m.Removing || m.Offline {
+		if !pxcProxyFenceParticipant(m) || m.Offline {
 			continue
 		}
 		a, err := rc.Agents.Dial(ctx, rc.Cluster.Ref(), m.Name)
@@ -441,9 +453,9 @@ func negotiatePXCMapping(ctx context.Context, rc *engine.Context, s *state, cp *
 				s.Replacement.Old == m.Name && m.ConfirmedVolumeLost {
 				continue
 			}
-			// Unprovisioned initial-restore proxies cannot serve clients or own a hold.
-			// They are deployed only after the restored writer becomes available.
-			if m.ServiceID == "" && m.Role == "proxy" {
+			// Use the same participants for capability negotiation and controls;
+			// an imported identity alone must not make formation wait for DNS.
+			if m.Role == "proxy" && !pxcProxyFenceParticipant(m) {
 				continue
 			}
 			participating[i] = true

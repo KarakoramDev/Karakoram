@@ -5,6 +5,7 @@ package mysql
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -244,4 +245,156 @@ func TestPXCFormationFailureCleanupCheckpointsSyncedJoiner(t *testing.T) {
 		}
 	}
 	t.Fatal("fixture did not reach uncheckpointed Synced joiner")
+}
+
+func TestPXCFormationUndeployedProxyFence(t *testing.T) {
+	for _, deployed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deployed=%v", deployed), func(t *testing.T) {
+			p, rc, b := setupPXC(t)
+			converge(t, p, rc, b)
+			s, _ := load(rc.Cluster)
+			proxy := s.find(rc.Cluster.Name + "mx")
+			// Reproduce the durable cut after native joins but before the
+			// birth mapping probe, with a proxy whose import already finished.
+			c := s.Formation.GTIDCertification
+			c.Owner += "/pending-probe"
+			c.Checkpoint = backupCheckpoint{Step: "certify", GTIDCertification: &pxcRestoreCertification{Negotiated: true, Phase: "fence"}}
+			c.StartedAt, c.LastProgressAt = now(rc), now(rc)
+			s.RestoreGTIDFence = ""
+			if !deployed {
+				proxy.Stage, proxy.Initialized, proxy.DeployOp = "imported", false, nil
+				proxy.RuntimeRecovery = engine.RuntimeRecovery{}
+				proxy.ProxyRuntimeHash = ""
+				b.deployed[proxy.Name] = false
+			}
+			if err := save(rc.Cluster, s); err != nil {
+				t.Fatal(err)
+			}
+			prior := b.action
+			stops, starts := 0, 0
+			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+				if name == proxy.Name {
+					if !b.deployed[name] {
+						http.Error(w, "reload proxy: no such host", http.StatusServiceUnavailable)
+						return true
+					}
+					switch r.URL.Path {
+					case "/v1/processes/proxysql/stop":
+						stops++
+					case "/v1/processes/proxysql/start":
+						starts++
+					}
+				}
+				return prior(w, r, name)
+			}
+			sawFence := false
+			for range 80 {
+				b.apply(t, p, rc)
+				if _, err := p.Sync(t.Context(), rc); err != nil {
+					t.Fatalf("certification must reach the proxy deploy loop: %v", err)
+				}
+				s, _ = load(rc.Cluster)
+				if s.RestoreGTIDFence != "" {
+					sawFence = true
+					cfg, err := p.MemberConfig(t.Context(), rc, proxy.Name)
+					if err != nil || len(cfg.DesiredProcesses) != 0 {
+						t.Fatalf("proxy must remain agent-only until certification releases: %v", err)
+					}
+				}
+				c = s.Formation.GTIDCertification
+				if c.Checkpoint.GTIDCertification.Certified && s.RestoreGTIDFence == "" && b.deployed[proxy.Name] {
+					cfg, err := p.MemberConfig(t.Context(), rc, proxy.Name)
+					if err != nil || len(cfg.DesiredProcesses) != 1 || cfg.DesiredProcesses[0] != "proxysql" {
+						t.Fatalf("certified proxy was not released: %v", err)
+					}
+					if !sawFence || deployed && (stops == 0 || starts == 0) {
+						t.Fatalf("missing fence/release: fenced=%v stops=%d starts=%d", sawFence, stops, starts)
+					}
+					return
+				}
+			}
+			t.Fatal("formation did not certify and deploy the proxy")
+		})
+	}
+}
+
+func TestPXCProxyFenceParticipants(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage string
+		prior, live bool
+	}{
+		{"planned", "planned", false, false},
+		{"imported", "imported", false, false},
+		{"deploying", "deploying", false, true},
+		{"deployed", "deployed", false, true},
+		{"joined", "joined", false, true},
+		{"previously-deployed", "imported", true, true},
+		{"submitted-runtime", "imported", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, rc, b := setupPXC(t)
+			converge(t, p, rc, b)
+			s, _ := load(rc.Cluster)
+			proxy := s.find(rc.Cluster.Name + "mx")
+			proxy.Stage, proxy.Initialized, proxy.DeployOp = tc.stage, false, nil
+			proxy.RuntimeRecovery = engine.RuntimeRecovery{Deployed: tc.prior}
+			proxy.ProxyRuntimeHash = ""
+			if tc.name == "submitted-runtime" {
+				proxy.ProxyRuntimeHash = "submitted-runtime"
+			}
+			prior := b.action
+			reloads, stops, starts := 0, 0, 0
+			failReload := false
+			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+				if name == proxy.Name {
+					if !tc.live {
+						t.Errorf("undeployed proxy received %s", r.URL.Path)
+						http.Error(w, "no such host", http.StatusServiceUnavailable)
+						return true
+					}
+					switch r.URL.Path {
+					case "/v1/reload":
+						reloads++
+						if failReload {
+							http.Error(w, "agent unavailable", http.StatusServiceUnavailable)
+							return true
+						}
+					case "/v1/processes/proxysql/stop":
+						stops++
+					case "/v1/processes/proxysql/start":
+						starts++
+					}
+				}
+				return prior(w, r, name)
+			}
+			cp := backupCheckpoint{}
+			owner := formationMappingOwner(s.Formation.GTIDCertification)
+			if err := negotiatePXCMapping(t.Context(), rc, s, &cp, owner); err != nil {
+				t.Fatal(err)
+			}
+			ok, err := fencePXCRestoreClients(t.Context(), rc, s, owner.Operation.ID)
+			if err != nil || !ok {
+				t.Fatalf("acquiring client fence: fenced=%v err=%v", ok, err)
+			}
+			cfg, err := p.MemberConfig(t.Context(), rc, proxy.Name)
+			if err != nil || len(cfg.DesiredProcesses) != 0 {
+				t.Fatalf("new deployment could start ProxySQL while fenced: %v", err)
+			}
+			if err := releaseRestoreGTIDFence(t.Context(), rc, s, owner.Operation.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if tc.live && (reloads != 2 || stops != 1 || starts != 1) {
+				t.Fatalf("live proxy controls: reloads=%d stops=%d starts=%d", reloads, stops, starts)
+			}
+			if tc.live {
+				failReload = true
+				if _, err := fencePXCRestoreClients(t.Context(), rc, s, owner.Operation.ID); err == nil {
+					t.Fatal("live proxy reload failure was suppressed")
+				}
+				if err := releaseRestoreGTIDFence(t.Context(), rc, s, owner.Operation.ID, false); err == nil {
+					t.Fatal("live proxy release failure was suppressed")
+				}
+			}
+		})
+	}
 }
