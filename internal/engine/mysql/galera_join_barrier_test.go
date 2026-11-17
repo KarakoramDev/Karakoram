@@ -11,6 +11,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+	"github.com/KarakoramDev/Karakoram/internal/infra"
 	"github.com/KarakoramDev/Karakoram/internal/store"
 )
 
@@ -72,7 +73,7 @@ func TestPXCJoinBarrierUsesDeterministicSyncedReceipts(t *testing.T) {
 
 func joinBarrierConfigFixture(t *testing.T) (*Core, *engine.Context, *state) {
 	t.Helper()
-	p, rc, _ := setupPXC(t)
+	p, rc, b := setupPXC(t)
 	// One production Sync allocates identities and sealed PKI without needing
 	// to finish the formation whose process-release policy is under test.
 	if _, err := p.Sync(t.Context(), rc); err != nil {
@@ -88,6 +89,7 @@ func joinBarrierConfigFixture(t *testing.T) (*Core, *engine.Context, *state) {
 	s.RestoreGTIDFence = ""
 	for _, m := range s.Members {
 		m.Stage, m.ServiceID = "deployed", m.Name+"-id"
+		b.services[m.Name] = &infra.Service{ID: m.ServiceID, Hostname: m.Name, Kind: infra.KindRuntime, Status: infra.StatusRunning}
 		m.ServerUUID = fmt.Sprintf("11111111-2222-3333-4444-%012d", m.Index+1)
 	}
 	seed := s.find(s.Formation.Seed)

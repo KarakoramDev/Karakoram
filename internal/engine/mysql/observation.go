@@ -34,6 +34,26 @@ type memberInfrastructure struct {
 	absent     bool
 }
 
+// donorStatus excludes missing platform identities before consulting logical
+// endpoints, which can still answer with stale positive replication state.
+func donorStatus(ctx context.Context, rc *engine.Context, m *member) (myspec.StatusResponse, error) {
+	if err := donorRuntimePresent(ctx, rc, m); err != nil {
+		return myspec.StatusResponse{}, err
+	}
+	return live(ctx, rc, m.Name)
+}
+
+func donorRuntimePresent(ctx context.Context, rc *engine.Context, m *member) error {
+	absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, m.Name, m.ServiceID)
+	if err != nil {
+		return err
+	}
+	if absent {
+		return engine.ErrUnavailable
+	}
+	return nil
+}
+
 func live(ctx context.Context, rc *engine.Context, name string) (myspec.StatusResponse, error) {
 	var out myspec.StatusResponse
 	err := mysqlAction(ctx, rc, name, myspec.ActionStatus, struct{}{}, &out)
@@ -129,11 +149,11 @@ func observeStatusMembers(ctx context.Context, rc *engine.Context, members []*me
 						value.containers, containersErr = rc.Backend.Containers(probe, m.Name)
 					}()
 					reads.Wait()
-					// Match the shared absent-runtime fallback without another
-					// platform read: only this member's verified absence qualifies.
 					if errors.Is(containersErr, infra.ErrNotFound) && serviceErr == nil && value.service == nil {
-						value.containers, containersErr = nil, nil
-						value.absent = true
+						value.absent, serviceErr = infra.ConfirmServiceAbsent(probe, rc.Backend, m.Name, m.ServiceID)
+						if value.absent && serviceErr == nil {
+							value.containers, containersErr = nil, nil
+						}
 					}
 					return value, errors.Join(serviceErr, containersErr)
 				})

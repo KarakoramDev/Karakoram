@@ -18,6 +18,7 @@ type absentRuntimeBackend struct {
 	*fakeBackend
 	member  string
 	failure error
+	runtime *infra.Service
 }
 
 func (b absentRuntimeBackend) Containers(ctx context.Context, name string) ([]infra.Container, error) {
@@ -27,9 +28,23 @@ func (b absentRuntimeBackend) Containers(ctx context.Context, name string) ([]in
 	return b.fakeBackend.Containers(ctx, name)
 }
 
+func (b absentRuntimeBackend) GetService(ctx context.Context, name string) (*infra.Service, error) {
+	if name == b.member && b.runtime != nil {
+		return nil, nil
+	}
+	return b.fakeBackend.GetService(ctx, name)
+}
+
+func (b absentRuntimeBackend) GetServiceByID(ctx context.Context, name, id string) (*infra.Service, error) {
+	if name == b.member && b.runtime != nil {
+		return b.runtime, nil
+	}
+	return b.fakeBackend.GetService(ctx, name)
+}
+
 func TestStatusAbsentMemberRuntime(t *testing.T) {
 	for _, role := range []string{"data", "proxy"} {
-		for _, kind := range []string{"absent", "transient", "inventory-race"} {
+		for _, kind := range []string{"absent", "transient", "inventory-race", "inventory-omission"} {
 			t.Run(role+"/"+kind, func(t *testing.T) {
 				p, rc, b := setup(t, "ha")
 				s := converge(t, p, rc)
@@ -47,10 +62,14 @@ func TestStatusAbsentMemberRuntime(t *testing.T) {
 				if kind == "transient" {
 					failure = errors.New("platform temporarily unavailable")
 				}
+				var runtime *infra.Service
+				if kind == "inventory-omission" {
+					runtime = b.services[name]
+				}
 				if kind != "inventory-race" {
 					delete(b.services, name)
 				}
-				rc.Backend = absentRuntimeBackend{b, name, failure}
+				rc.Backend = absentRuntimeBackend{fakeBackend: b, member: name, failure: failure, runtime: runtime}
 				status, err := p.Status(t.Context(), rc)
 				if kind != "absent" {
 					if !errors.Is(err, failure) {
@@ -99,5 +118,64 @@ func TestStatusAbsentMemberRuntime(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRetirementInventoryOmissionCannotFenceLiveIdentity(t *testing.T) {
+	for _, checkpoint := range []string{"runtime-stop", "runtime-stopped", "removed-etcd"} {
+		t.Run(checkpoint, func(t *testing.T) {
+			p, rc, b := setup(t, "ha")
+			s := converge(t, p, rc)
+			m := s.find("demop1")
+			runtime := b.services[m.Name]
+			rc.Backend = absentRuntimeBackend{fakeBackend: b, member: m.Name, failure: infra.ErrNotFound, runtime: runtime}
+			m.Removing, m.Retirement = true, checkpoint
+			if checkpoint != "runtime-stop" {
+				m.RetirementOp = &infra.Op{}
+			}
+			if checkpoint == "runtime-stop" {
+				// Publish the real proxy-drain revision before testing the
+				// subsequent absent-runtime fencing decision.
+				if ok, err := fenceRetirement(t.Context(), rc, s, m); err != nil || ok {
+					t.Fatalf("proxy drain setup: %v %v", ok, err)
+				}
+			}
+			before := len(b.actions)
+			ok, err := fenceRetirement(t.Context(), rc, s, m)
+			if ok || err == nil {
+				t.Fatalf("live identity accepted as stopped: %v %v", ok, err)
+			}
+			if m.Retirement != checkpoint || checkpoint == "runtime-stop" && m.RetirementOp != nil {
+				t.Fatal("synthesized absent runtime stop receipt")
+			}
+			for _, action := range b.actions[before:] {
+				if strings.HasPrefix(action, "remove:") || strings.HasPrefix(action, "delete:") {
+					t.Fatalf("unfenced predecessor retired: %s", action)
+				}
+			}
+			if s.find(m.Name) == nil {
+				t.Fatal("forgot live predecessor")
+			}
+		})
+	}
+}
+
+func TestReplacementInventoryOmissionCannotRetirePredecessor(t *testing.T) {
+	for _, stage := range []string{"remove-etcd", "promote", "retire"} {
+		t.Run(stage, func(t *testing.T) {
+			p, rc, b := setup(t, "ha")
+			s := converge(t, p, rc)
+			old := s.find("demop1")
+			rc.Backend = absentRuntimeBackend{fakeBackend: b, member: old.Name, failure: infra.ErrNotFound, runtime: b.services[old.Name]}
+			old.Retirement, old.RetirementOp = "runtime-stopped", &infra.Op{}
+			s.Replacement = &replacementState{Operation: "replace", Old: old.Name, New: "demop2", Stage: stage}
+			before := len(b.actions)
+			if _, err := p.advanceReplacement(t.Context(), rc, s); err == nil {
+				t.Fatal("replacement accepted an unfenced live recorded identity")
+			}
+			if len(b.actions) != before || s.find(old.Name) == nil || s.Replacement.Stage != stage {
+				t.Fatal("replacement mutated membership or retired an unfenced predecessor")
+			}
+		})
 	}
 }

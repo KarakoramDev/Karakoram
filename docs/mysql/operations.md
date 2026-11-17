@@ -900,13 +900,22 @@ the old cluster. Cluster deletion remains available. See
 [the known issue](../limitations.md#mysql-service-and-volume-loss); a fix is
 planned for a later release.
 
-When instance inventory reports NotFound and runtime discovery confirms the
-member is absent, status reports `MemberRuntimeAbsent`, naming the member,
-rather than failing cluster observation. It contributes no healthy
-member or writer evidence. A queued replacement can still be claimed once
-existing maintenance settles; survivor, quorum and storage-safety checks remain
-mandatory. Platform authentication and transient API failures still fail
-observation and must be repaired before recovery can proceed.
+When instance inventory reports NotFound and the persisted runtime identity is
+confirmed deleted, status reports `MemberRuntimeAbsent`, naming the member,
+rather than failing cluster observation. On Zerops this requires a direct
+lookup of the recorded service ID; omission from hostname inventory is not
+proof. Stale native/agent replies supply no health, writer, GTID-quorum,
+maintenance-survivor, full-outage bootstrap-seed or clone/SST donor evidence;
+full-outage reformation waits while any member's runtime is absent or
+unverifiable, and re-proves the selected seed's runtime identity immediately
+before bootstrapping it or recording the formation formed. Absent members
+remain in the quorum denominator.
+Read-only PXC continuity checks within one reconcile pass share that pass's
+identity proof; a deletion after it is seen by the next pass or any mutating
+action, and no continuity boundary is certified past the proof.
+A queued replacement can still be claimed once existing maintenance settles;
+survivor, quorum and storage-safety checks remain mandatory. Authentication,
+identity mismatches and transient API failures still fail observation.
 
 A queued `replace-member` waits for the current replacement or other native
 maintenance to settle; queue admission does not interrupt that owner. Inspect

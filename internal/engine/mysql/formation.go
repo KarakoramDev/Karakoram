@@ -135,6 +135,23 @@ func publishRevision(s *state) {
 		m.ConfigVersion = s.ConfigVersion
 	}
 }
+
+// recheckReformationSeed re-proves a full-outage seed's persisted runtime
+// identity with a fresh, uncached platform read immediately before the seed is
+// bootstrapped or recorded as formed. The proof taken at selection does not
+// survive a later deletion whose stale endpoint still answers.
+func recheckReformationSeed(ctx context.Context, rc *engine.Context, s *state, seed *member) error {
+	if r := s.Formation.Reformation; r == nil || r.State != "bootstrapping" {
+		return nil
+	}
+	if seed == nil {
+		return engine.ErrNotFound
+	}
+	if err := donorRuntimePresent(freshMySQLReads(ctx), rc, seed); err != nil {
+		return fmt.Errorf("waiting for runtime identity of reformation seed %s: %w: %w", seed.Name, engine.ErrUnavailable, err)
+	}
+	return nil
+}
 func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *state) (bool, error) {
 	changing := s.Formation.State != "formed" || s.Formation.Reformation != nil && s.Formation.Reformation.State != "formed"
 	if changing {
@@ -183,6 +200,10 @@ func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *st
 		observations, blocked := collectOfflineRecovery(ctx, rc, s.data(), func(probe context.Context, m *member) (mysqloffline, error) {
 			if m.Stage != "deployed" && m.Stage != "joined" {
 				return mysqloffline{}, errOfflineNotDeployed
+			}
+			// A deleted runtime's stale endpoint must not offer a bootstrap seed.
+			if err := donorRuntimePresent(probe, rc, m); err != nil {
+				return mysqloffline{}, err
 			}
 			a, err := rc.Agents.Dial(probe, rc.Cluster.Ref(), m.Name)
 			if err != nil {
@@ -267,6 +288,9 @@ func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *st
 				}
 				return true, nil
 			}
+			if err := recheckReformationSeed(ctx, rc, s, seed); err != nil {
+				return true, err
+			}
 			a, err := rc.Agents.Dial(ctx, rc.Cluster.Ref(), f.Seed)
 			if err != nil {
 				return true, err
@@ -274,8 +298,11 @@ func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *st
 			err = a.Engine(ctx, "mysql", myspec.ActionBootstrap, myspec.GroupRequest{GroupName: f.GroupName, FormationEpoch: f.FormationEpoch, Bootstrap: true}, nil)
 			return true, err
 		}
-		f.Blocked = ""
 		seed := s.find(f.Seed)
+		if err := recheckReformationSeed(ctx, rc, s, seed); err != nil {
+			return true, err
+		}
+		f.Blocked = ""
 		seed.Initialized = true
 		seed.ServerUUID = st.ServerUUID
 		seed.Stage = "joined"
@@ -305,13 +332,24 @@ func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *st
 			if !m.Initialized && !m.CloneDone {
 				if m.Clone == nil {
 					for _, donor := range s.data() {
-						status, err := live(ctx, rc, donor.Name)
+						status, err := donorStatus(ctx, rc, donor)
 						if err == nil && onlinePrimary(status) {
 							m.Clone = &myspec.CloneRequest{Receipt: fmt.Sprintf("initial-%s-%s", s.UID, m.Name), Donor: myspec.Peer{Name: donor.Name, Host: donor.Name, Port: 3306}, Version: m.Version}
 							return true, nil
 						}
 					}
 					return true, nil
+				}
+				donor := s.find(m.Clone.Donor.Name)
+				if donor == nil {
+					return true, engine.ErrUnavailable
+				}
+				status, err := donorStatus(ctx, rc, donor)
+				if err != nil {
+					return true, err
+				}
+				if !onlinePrimary(status) {
+					return true, engine.ErrUnavailable
 				}
 				a, err := rc.Agents.Dial(ctx, rc.Cluster.Ref(), m.Name)
 				if err != nil {

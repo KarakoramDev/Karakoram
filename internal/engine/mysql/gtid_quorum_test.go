@@ -239,6 +239,7 @@ func TestPXCAcknowledgedAllowanceRetiresAndBindsIdentity(t *testing.T) {
 				s.find(bad).VolumeID += "-replacement"
 			case "service":
 				s.find(bad).ServiceID += "-replacement"
+				b.services[bad].ID = s.find(bad).ServiceID
 			}
 			if err := save(rc.Cluster, s); err != nil {
 				t.Fatal(err)

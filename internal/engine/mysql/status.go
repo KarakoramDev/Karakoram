@@ -5,6 +5,7 @@ package mysql
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
@@ -106,18 +107,21 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 	var observed []memberObservation
 	var quorumErr error
 	if rc.Cluster.Spec.Provider == "pxc" {
-		// Required readiness reads and continuity sampling fit under the same
-		// outer status-sweep deadline. Neither depends on the other's RPCs.
-		// Readiness gets an immutable cluster snapshot: the quorum check alone
-		// owns journal/state writes to the caller's Cluster.Internal.
+		// Overlap raw quorum RPCs with readiness, but do not certify or write
+		// the journal until this sweep's platform identity evidence is known.
 		readRC, readCluster := *rc, *rc.Cluster
 		readRC.Cluster = &readCluster
 		required := make(chan []memberObservation, 1)
-		go func() {
-			required <- observeStatusMembers(ctx, &readRC, s.Members)
-		}()
-		quorumErr = checkPXCQuorumGTIDs(ctx, rc, s)
+		go func() { required <- observeStatusMembers(ctx, &readRC, s.Members) }()
+		lockWait, cancel := context.WithTimeout(ctx, time.Second)
+		mu := gtidObservationMutex(rc)
+		if mu.LockContext(lockWait) == nil {
+			samplePXCQuorumGTIDs(context.WithValue(ctx, mysqlQuorumReadKey{}, true), rc, s, false, nil)
+			mu.Unlock()
+		}
+		cancel()
 		observed = <-required
+		quorumErr = checkPXCQuorumGTIDs(ctx, rc, s)
 	} else {
 		observed = observeStatusMembers(ctx, rc, s.Members)
 	}

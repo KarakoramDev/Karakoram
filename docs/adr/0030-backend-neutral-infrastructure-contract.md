@@ -20,6 +20,14 @@ Keep the compiled-in `infra.Backend` interface in `internal/infra/infra.go`, wit
 - **Relay:** `BackendInfo.Relay` determines whether an additional namespace needs an outbound relay. A provider that supplies direct management connectivity can omit it. Zerops reports `Relay: true` and retains the existing relay behavior; `default` remains direct. Zerops was the only factory registered in `internal/server/backends.go` when this decision was taken; [ADR 0032](0032-dokploy-backend.md) adds the [Dokploy](https://dokploy.com) factory and [ADR 0033](0033-nomad-backend.md) adds the Nomad factory, both with `Relay: true`.
 - **Conformance:** `internal/infra/fake` supplies a stateful in-memory implementation and `internal/infra/contracttest` supplies the shared `Run` suite. Every provider must pass the suite with an isolated harness, including its capability-dependent cases. Zerops passes through an in-process REST API fixture in `contract_test.go`; `TestLiveContract` provides an environment-gated variant under the `e2e` build tag. Fixture conformance is not evidence of live platform compatibility.
 
+Deletion evidence for a persisted member identity may use the optional
+`ServiceIdentityLookup` seam. Zerops implements `GetServiceByID` with a direct
+recorded-stack lookup: only classified deletion of that stack proves absence;
+live responses must match the ID, hostname and project. `ConfirmServiceAbsent`
+retains existing `GetService` semantics for Nomad, Dokploy and test backends
+without a separate identity endpoint, and rejects identity mismatches. Engines
+must not substitute a missing hostname-list entry for this proof.
+
 Zerops currently reports public TCP, TCP allowlists, public HTTPS, disk growth, volume quotas, logs, scoped tokens, dedicated CPU and horizontal scaling. It does not report placement, exec, metrics or environment-change restarts. Its factory accepts no per-namespace settings: the Zerops API URL comes only from the operator's `KARAKORAM_ZEROPS_API_URL`, so API callers cannot point the control plane and its stored tokens at another host. The fake is test infrastructure, not a user-selectable provider.
 
 ## Consequences

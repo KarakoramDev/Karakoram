@@ -123,6 +123,13 @@ func fenceRetirement(ctx context.Context, rc *engine.Context, s *state, m *membe
 			return false, err
 		}
 		if runtime == nil {
+			absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, m.Name, m.ServiceID)
+			if err != nil {
+				return false, err
+			}
+			if !absent {
+				return false, engine.ErrUnavailable
+			}
 			// An already absent backend runtime cannot reschedule. Preserve
 			// the infrastructure-fence path for later checkpoint rechecks.
 			m.RetirementOp = &infra.Op{}
@@ -219,6 +226,15 @@ func retirementRuntimeStopped(ctx context.Context, rc *engine.Context, s *state,
 			m.Retirement = "runtime-stop"
 			m.RetirementOp = nil
 			return false, nil
+		}
+	}
+	if runtime == nil {
+		absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, m.Name, m.ServiceID)
+		if err != nil {
+			return false, err
+		}
+		if !absent {
+			return false, engine.ErrUnavailable
 		}
 	}
 	return survivingPrimary(ctx, rc, s, m.Name)

@@ -235,7 +235,9 @@ func mysqlReadCachedValue(ctx context.Context, rc *engine.Context, key mysqlRead
 	}
 	// Optional continuity sampling may retry one fast incomplete sweep, but an
 	// unsupported old-agent endpoint must not be queried at every callsite.
-	if key.action == myspec.ActionGaleraStatus {
+	// Continuity identity proofs follow the same cap: a failing lookup leaves
+	// the member fail-closed for the rest of the scope instead of repeating.
+	if key.action == myspec.ActionGaleraStatus || key.action == mysqlRuntimeIdentityAction {
 		if scope.optionalAttempts[key] >= 2 {
 			scope.mu.Unlock()
 			return nil, time.Time{}, engine.ErrUnavailable
@@ -331,17 +333,59 @@ func mysqlAgentStatus(ctx context.Context, rc *engine.Context, member string) (a
 }
 
 func mysqlReadService(ctx context.Context, rc *engine.Context, name string) (*infra.Service, error) {
-	value, _, err := mysqlReadCachedValue(ctx, rc, mysqlReadKey{member: name, action: "platform-service"}, func(probe context.Context) (any, error) {
+	service, _, err := mysqlReadServiceAt(ctx, rc, name)
+	return service, err
+}
+
+func mysqlReadServiceAt(ctx context.Context, rc *engine.Context, name string) (*infra.Service, time.Time, error) {
+	value, at, err := mysqlReadCachedValue(ctx, rc, mysqlReadKey{member: name, action: "platform-service"}, func(probe context.Context) (any, error) {
 		return rc.Backend.GetService(probe, name)
 	})
 	var terminal *infra.ProxyRolloutFailureError
 	if err != nil && !errors.As(err, &terminal) {
-		return nil, err
+		return nil, at, err
 	}
 	// Keep this typed failure's inspected service for identity and changed-
 	// target planning only. Its error and StatusFailed remain authoritative.
 	service, _ := value.(*infra.Service)
-	return service, err
+	return service, at, err
+}
+
+const mysqlRuntimeIdentityAction = "platform-identity"
+
+type mysqlRuntimeProof struct {
+	absent bool
+	at     time.Time
+}
+
+// mysqlRuntimeAbsent is infra.ConfirmServiceAbsent under the pass's read
+// rules: one single-flighted platform proof per member, expected service ID
+// and observation scope, at most two attempts, discarded with the scope at
+// every mutation boundary; fresh actor reads stay uncached. Keying by the
+// caller's expected ID keeps an unsaved identity change from reusing a proof
+// of the previous one. Without an identity endpoint the proof classifies the
+// same hostname read the status sweep already makes rather than repeating it.
+// The returned time is when the proof's read began; evidence it vets must
+// never certify a later boundary.
+func mysqlRuntimeAbsent(ctx context.Context, rc *engine.Context, m *member) (bool, time.Time, error) {
+	value, _, err := mysqlReadCachedValue(ctx, rc, mysqlReadKey{member: m.Name, instance: m.ServiceID, action: mysqlRuntimeIdentityAction}, func(probe context.Context) (any, error) {
+		if _, ok := rc.Backend.(infra.ServiceIdentityLookup); ok {
+			at := now(rc)
+			absent, err := infra.ConfirmServiceAbsent(probe, rc.Backend, m.Name, m.ServiceID)
+			return mysqlRuntimeProof{absent: absent, at: at}, err
+		}
+		service, at, err := mysqlReadServiceAt(probe, rc, m.Name)
+		if err != nil {
+			return nil, err
+		}
+		absent, err := infra.ServiceIdentityAbsent(service, m.Name, m.ServiceID)
+		return mysqlRuntimeProof{absent: absent, at: at}, err
+	})
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	proof := value.(mysqlRuntimeProof)
+	return proof.absent, proof.at, nil
 }
 
 func mysqlReadClientStatus(ctx context.Context, rc *engine.Context, member string, client *agentapi.Client) (agentapi.Status, time.Time, error) {

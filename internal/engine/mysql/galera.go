@@ -118,6 +118,9 @@ func checkpointGaleraFormation(ctx context.Context, rc *engine.Context, s *state
 		if err != nil || nativeErr != nil || !native.Eligible() || st.DataIdentity.FormationEpoch < f.FormationEpoch {
 			return false
 		}
+		if recheckReformationSeed(ctx, rc, s, seed) != nil {
+			return false
+		}
 		seed.Initialized, seed.ServerUUID, seed.Stage = true, st.ServerUUID, "joined"
 		f.State, f.Blocked, f.StartPosition = "formed", "", ""
 		for _, m := range s.data() {
@@ -166,6 +169,10 @@ func (p *Core) reconcileGaleraFormation(ctx context.Context, rc *engine.Context,
 		}
 		observations, blocked := collectOfflineRecovery(ctx, rc, s.data(), func(probe context.Context, m *member) (myspec.WSRepRecoverResponse, error) {
 			var out myspec.WSRepRecoverResponse
+			// A deleted runtime's stale endpoint must not offer a bootstrap seed.
+			if err := donorRuntimePresent(probe, rc, m); err != nil {
+				return out, err
+			}
 			a, err := rc.Agents.Dial(probe, rc.Cluster.Ref(), m.Name)
 			if err != nil {
 				return out, err
@@ -229,6 +236,9 @@ func (p *Core) reconcileGaleraFormation(ctx context.Context, rc *engine.Context,
 		}
 		if !pxcJoinAllowed(s, seed) {
 			return true, nil
+		}
+		if err := recheckReformationSeed(ctx, rc, s, seed); err != nil {
+			return true, err
 		}
 		// The native route durably claims each epoch before starting mysqld. Replay
 		// observes that receipt; it must never generate another bootstrap epoch.

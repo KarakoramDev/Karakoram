@@ -185,7 +185,7 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 		}
 		if name != s.Formation.Seed && !m.Initialized {
 			for _, peer := range s.data() {
-				st, e := live(ctx, rc, peer.Name)
+				st, e := donorStatus(ctx, rc, peer)
 				if e == nil && onlinePrimary(st) {
 					g.CloneDonor = &myspec.Peer{Name: peer.Name, Host: peer.Name, Port: 3306}
 					break
@@ -197,6 +197,15 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 	if m.Role == "data" && s.Topology == "cluster" {
 		g := &myspec.Galera{ClusterName: s.Formation.GroupName, FormationEpoch: s.Formation.FormationEpoch, GaleraPort: myspec.PortGalera, ISTPort: myspec.PortGaleraIST, SSTPort: myspec.PortGaleraSST, GCacheSize: "128M"}
 		g.RestoreFence, g.SSTDonor = s.RestoreGTIDFence != "" || m.GaleraJoinFence, m.GaleraSSTDonor
+		if g.SSTDonor != "" {
+			donor := s.find(g.SSTDonor)
+			if donor == nil {
+				return agentapi.MemberConfig{}, engine.ErrUnavailable
+			}
+			if err := donorRuntimePresent(ctx, rc, donor); err != nil {
+				return agentapi.MemberConfig{}, err
+			}
+		}
 		if slices.Contains(rc.AgentConfigCapabilities, agentapi.ConfigCapabilityGaleraListenHost) {
 			g.ListenHost = "::"
 			if rc.Backend.Layout().PrivateAddressFamily == infra.AddressFamilyIPv4 {
@@ -209,6 +218,15 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 		// that entry in its own config, but not in other members' join peers.
 		for _, peer := range s.data() {
 			if !peer.Removing || peer.Name == name {
+				if peer.Name != name && peer.ServiceID != "" {
+					absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, peer.Name, peer.ServiceID)
+					if err != nil {
+						return agentapi.MemberConfig{}, err
+					}
+					if absent {
+						continue
+					}
+				}
 				g.Peers = append(g.Peers, myspec.Peer{Name: peer.Name, Host: peer.Name, Port: myspec.PortGalera})
 			}
 		}

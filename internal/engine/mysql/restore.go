@@ -605,6 +605,15 @@ func (p *Core) runRestore(ctx context.Context, rc *engine.Context, op *domain.Op
 		s.Formation.Blocked = ""
 		s.Formation.FormationEpoch++
 		if clustered(s.Topology) {
+			donor := s.find(cp.Member)
+			if donor == nil {
+				return backupResult(cp, false), engine.ErrUnavailable
+			}
+			if err := donorRuntimePresent(ctx, rc, donor); err != nil {
+				return backupResult(cp, false), err
+			}
+		}
+		if clustered(s.Topology) {
 			s.Formation.GroupName = cp.Request.NewGroupName
 			s.Formation.State = "bootstrapping"
 			s.Formation.Reformation = &reformation{State: "bootstrapping"}

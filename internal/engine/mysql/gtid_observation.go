@@ -12,6 +12,7 @@ import (
 
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
 
 type gtidObservationKey struct{ namespace, cluster string }
@@ -57,6 +58,49 @@ func samplePXCQuorumGTIDs(ctx context.Context, rc *engine.Context, s *state, fre
 	}
 	key := gtidObservationKey{rc.Cluster.Namespace, rc.Cluster.Name}
 	cache := engine.ObservationPassCache(ctx)
+	// Every entry point, including fresh actors and cached comparisons, must
+	// establish runtime presence itself. Status is not a prerequisite.
+	// Read-only callers share one identity proof per member and observation
+	// scope; fresh actors read their own. A deletion after that proof reaches
+	// read-only comparisons at the next scope, so no boundary they certify may
+	// be later than the proof: a same-pass comparison only re-derives it.
+	// A completed sweep proves no later boundary than when its probes began.
+	at := now(rc)
+	identityCtx := ctx
+	if fresh {
+		identityCtx = freshMySQLReads(ctx)
+	}
+	runtimeProbe, stopRuntimeProbe := context.WithTimeout(identityCtx, mysqlReadTimeout(rc))
+	defer stopRuntimeProbe()
+	runtimeBlocked := make([]bool, len(members))
+	runtimeAt := make([]time.Time, len(members))
+	var runtimes sync.WaitGroup
+	limit := make(chan struct{}, infra.ObservationConcurrency)
+	for i, m := range members {
+		runtimeBlocked[i] = true
+		if rc.Backend == nil || m.ServiceID == "" || m.Stage == "planned" || m.Stage == "imported" {
+			continue
+		}
+		runtimes.Go(func() {
+			select {
+			case limit <- struct{}{}:
+				defer func() { <-limit }()
+			case <-runtimeProbe.Done():
+				return
+			}
+			absent, provedAt, err := mysqlRuntimeAbsent(runtimeProbe, rc, m)
+			runtimeBlocked[i], runtimeAt[i] = err != nil || absent, provedAt
+		})
+	}
+	// Cap a boundary at the oldest presence proof vetting its evidence.
+	provenAt := func(boundary time.Time) time.Time {
+		for i := range members {
+			if !runtimeBlocked[i] && runtimeAt[i].Before(boundary) {
+				boundary = runtimeAt[i]
+			}
+		}
+		return boundary
+	}
 	backup, backupErr := loadBackupState(rc.Cluster)
 	identity.backupGeneration = backup.Generation
 	if op := backup.RestoreOperation; op != nil {
@@ -79,10 +123,27 @@ func samplePXCQuorumGTIDs(ctx context.Context, rc *engine.Context, s *state, fre
 		}
 	}
 	if !fresh && matches && backupErr == nil {
-		for name, status := range previous.statuses {
+		runtimes.Wait()
+		observations := previous.statuses
+		var masked map[string]myspec.GaleraStatusResponse
+		for i, m := range members {
+			if runtimeBlocked[i] {
+				if masked == nil {
+					masked = make(map[string]myspec.GaleraStatusResponse, len(observations))
+					for name, status := range observations {
+						masked[name] = status
+					}
+				}
+				masked[m.Name] = myspec.GaleraStatusResponse{}
+			}
+		}
+		if masked != nil {
+			observations = masked
+		}
+		for name, status := range observations {
 			outcomesSet(outcomes, name, gtidStatusOutcome(status))
 		}
-		return previous.statuses, previous.at
+		return observations, provenAt(previous.at)
 	}
 	// Unsaved caller changes require discarding raw RPC snapshots too. A saved
 	// identity change does not: Status may already have populated fresh native
@@ -124,8 +185,6 @@ func samplePXCQuorumGTIDs(ctx context.Context, rc *engine.Context, s *state, fre
 	succeeded := make([]bool, len(members))
 	sampleTimes := make([]time.Time, len(members))
 	classes := make([]string, len(members))
-	// A completed sweep proves no later boundary than when its probes began.
-	at := now(rc)
 	var wg sync.WaitGroup
 	for i, m := range members {
 		classes[i] = "no-observation"
@@ -162,6 +221,13 @@ func samplePXCQuorumGTIDs(ctx context.Context, rc *engine.Context, s *state, fre
 		}(i, m.Name)
 	}
 	wg.Wait()
+	runtimes.Wait()
+	for i := range members {
+		if runtimeBlocked[i] {
+			statuses[i], succeeded[i], classes[i] = myspec.GaleraStatusResponse{}, false, "no-observation"
+		}
+	}
+	at = provenAt(at)
 	observations := make(map[string]myspec.GaleraStatusResponse, len(members))
 	allSucceeded := len(members) > 0 && ctx.Err() == nil
 	for i, m := range members {

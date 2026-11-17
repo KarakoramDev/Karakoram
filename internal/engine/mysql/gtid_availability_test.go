@@ -31,7 +31,7 @@ func TestPXCQuorumReservedBudget(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true, StateUUID: sid, GTIDExecuted: sid + ":1-7", ClusterSize: size})
 			})
 			_, rc, _ := setup(t, "cluster")
-			rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+			rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 			for len(s.Members) < size {
 				name := fmt.Sprintf("mysql%d", len(s.Members))
 				s.Members = append(s.Members, &member{Name: name, Role: "data", ServiceID: name + "-id", Stage: "joined"})
@@ -72,7 +72,7 @@ func TestPXCQuorumUnavailableDiscriminators(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(st)
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	s.Members = append(s.Members, &member{Name: "mysql3", Role: "data", Stage: "planned"}, &member{Name: "mysql4", Role: "data", Stage: "imported"})
 	if err := save(rc.Cluster, s); err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestPXCQuorumObservationBudgetDiscriminator(t *testing.T) {
 		t.Error("expired injected sampling reservation issued an RPC")
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	if err := save(rc.Cluster, s); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestPXCQuorumIncompleteComponentCannotAdvanceWatermark(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true, StateUUID: sid, GTIDExecuted: sid + ":1-7", ClusterSize: 3})
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	for len(s.Members) < 5 {
 		name := fmt.Sprintf("mysql%d", len(s.Members))
 		s.Members = append(s.Members, &member{Name: name, Role: "data", Stage: "joined", ServiceID: name + "-id"})
@@ -273,7 +273,7 @@ func TestPXCQuorumLockPrecedesSamplingReservation(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true, StateUUID: sid, GTIDExecuted: sid + ":1-7", ClusterSize: 3})
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	if err := save(rc.Cluster, s); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestPXCQuorumJournalCancellationDoesNotRelabelSampling(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{})
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	if err := save(rc.Cluster, s); err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestPXCQuorumParentCancellationDuringJournalIsBudget(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true, StateUUID: sid, GTIDExecuted: sid + ":1-7", ClusterSize: 3})
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	if err := save(rc.Cluster, s); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +425,7 @@ func TestPXCQuorumCachedShortageSurvivesExpiredBudget(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{})
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	if err := save(rc.Cluster, s); err != nil {
 		t.Fatal(err)
 	}

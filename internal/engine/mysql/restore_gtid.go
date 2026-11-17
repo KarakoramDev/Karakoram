@@ -332,6 +332,9 @@ func certifyPXCMapping(ctx context.Context, rc *engine.Context, s *state, cp *ba
 		if c.Attempts[target] >= 2 {
 			return owner.block(ctx, rc, s, cp, "member "+target+" still disagrees with the trusted seed after two SST remedies")
 		}
+		if err := donorRuntimePresent(ctx, rc, seed); err != nil {
+			return err
+		}
 		c.Attempts[target]++
 		c.Target, c.Phase = target, "stop"
 		s.Formation.FormationEpoch++

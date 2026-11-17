@@ -426,6 +426,30 @@ func (b *Backend) GetService(ctx context.Context, name string) (*infra.Service, 
 	return &v, nil
 }
 
+// GetServiceByID bypasses name inventory: only the recorded stack's classified
+// deletion proves absence. Generic HTTP 404s and other missing entities do not.
+func (b *Backend) GetServiceByID(ctx context.Context, name, expectedID string) (*infra.Service, error) {
+	if expectedID == "" || name == "core" || !hostnamePattern.MatchString(name) {
+		return nil, infra.ErrRejected
+	}
+	s, err := b.client.GetService(ctx, expectedID)
+	if err != nil {
+		var api *APIError
+		if errors.As(err, &api) {
+			code, _ := missing(api)
+			if code == codeServiceNotFound {
+				return nil, nil
+			}
+		}
+		return nil, err
+	}
+	if s.ID != expectedID || s.Name != name || s.ProjectID != b.client.project || s.protected() {
+		return nil, infra.ErrConflict
+	}
+	v := observed(s)
+	return &v, nil
+}
+
 // ListServices follows pagination and excludes system services before prefix filtering.
 func (b *Backend) ListServices(ctx context.Context, prefix string) ([]infra.Service, error) {
 	list, err := b.refresh(ctx)

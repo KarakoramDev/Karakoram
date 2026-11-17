@@ -14,12 +14,28 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
+
+// Offline recovery fences each member by the runtime identity a real
+// deployment persists; one-Sync fixtures must record it too.
+func deployedRuntimeIdentities(s *state, b *fakeBackend) {
+	for _, m := range s.data() {
+		if svc := b.services[m.Name]; svc != nil {
+			m.ServiceID = svc.ID
+			continue
+		}
+		if m.ServiceID == "" {
+			m.ServiceID = m.Name + "-id"
+		}
+		b.services[m.Name] = &infra.Service{ID: m.ServiceID, Hostname: m.Name, Kind: infra.KindRuntime, Status: infra.StatusRunning}
+	}
+}
 
 func TestOfflineRecoverySlowShutdown(t *testing.T) {
 	for _, topology := range []string{"group", "cluster"} {
 		t.Run(topology, func(t *testing.T) {
-			p, rc, _ := setup(t, topology)
+			p, rc, b := setup(t, topology)
 			if _, err := p.Sync(t.Context(), rc); err != nil {
 				t.Fatal(err)
 			}
@@ -31,6 +47,7 @@ func TestOfflineRecoverySlowShutdown(t *testing.T) {
 				m.Offline = true
 				m.ServerUUID = sid
 			}
+			deployedRuntimeIdentities(s, b)
 			seen := make(chan string, 3)
 			release := make(chan struct{})
 			installAccessAgent(t, rc, func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +102,7 @@ func TestOfflineRecoverySlowShutdown(t *testing.T) {
 func TestOfflineRecoveryFailureObservesAllAndRetries(t *testing.T) {
 	for _, topology := range []string{"group", "cluster"} {
 		t.Run(topology, func(t *testing.T) {
-			p, rc, _ := setup(t, topology)
+			p, rc, b := setup(t, topology)
 			if _, err := p.Sync(t.Context(), rc); err != nil {
 				t.Fatal(err)
 			}
@@ -97,6 +114,7 @@ func TestOfflineRecoveryFailureObservesAllAndRetries(t *testing.T) {
 				m.Offline = true
 				m.ServerUUID = sid
 			}
+			deployedRuntimeIdentities(s, b)
 			var calls atomic.Int32
 			var fail atomic.Bool
 			fail.Store(true)
@@ -269,7 +287,7 @@ func TestOfflineRecoveryBackoffCapAndReset(t *testing.T) {
 }
 
 func TestOfflineRecoveryTLSReformUsesPrecheckAndBackoff(t *testing.T) {
-	p, rc, _ := setup(t, "cluster")
+	p, rc, b := setup(t, "cluster")
 	if _, err := p.Sync(t.Context(), rc); err != nil {
 		t.Fatal(err)
 	}
@@ -283,6 +301,7 @@ func TestOfflineRecoveryTLSReformUsesPrecheckAndBackoff(t *testing.T) {
 		m.Stage, m.Offline = "deployed", true
 		s.GaleraTLS.Members = append(s.GaleraTLS.Members, m.Name)
 	}
+	deployedRuntimeIdentities(s, b)
 	s.find("demom0").Stage = "pending"
 	var calls atomic.Int32
 	var fail atomic.Bool

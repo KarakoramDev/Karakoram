@@ -47,10 +47,11 @@ not install newly rendered preparation commands. After the first fresh deploymen
 ordinary startup reuses the installed helper and replays the desired tombstones.
 
 v0.4.11 did not verify this protection live on Zerops: the end-to-end
-replacement test of a lost Group Replication member could not run, because
-replacement is blocked once the member's service is deleted (see
-[known issues](limitations.md#zerops-deleted-member-service)). Protection is
-covered by automated tests and the runtime observations above only.
+replacement test of a lost Group Replication member could not run, because in
+v0.4.11 replacement was blocked once the member's service was deleted (see
+[known issues](limitations.md#zerops-deleted-member-service); fixed in
+v0.5.0). Protection is covered by automated tests and the runtime observations
+above only.
 
 ## How it maps
 
@@ -229,18 +230,17 @@ CPU-mode rate limits surface `PlatformCooldown` with a persisted retry deadline;
 - **Platform not-found answers:** Karakoram reads the Zerops error code, not the HTTP status, so older (HTTP 400) and current (HTTP 404) answers for a missing entity behave the same. Only a missing service or app version counts as absence, and a missing Process as expiry; another entity's not-found code is a rejection. An HTTP 404 without a known Zerops error code, such as a gateway or unknown-route answer, is handled like a temporary platform outage: reconciliation retries it, a write answered this way has an unknown outcome and is not replayed blindly, and it is never evidence that a service was deleted.
 - **No arbitrary container exec:** node work uses the bounded authenticated agent, not a remote shell API.
 
-**Known issue:** a missing member service can block PostgreSQL HA reconciliation
-(since v0.2.0) and MySQL Group Replication/PXC reconciliation (since v0.4.9),
-with `zerops: service MEMBER not found`. Queued replacements remain `Pending`;
-all agents can appear disconnected even though surviving members keep serving.
-`karactl clusters reconcile CLUSTER` repeats the same failing read. Do not
-delete managed member services by hand. Preserve the serving cluster, take a
-logical dump through its endpoint (`pg_dump` or
-`mysqldump --single-transaction`), restore and verify a new cluster, then delete
-the old one; cluster deletion remains available. Dokploy and Nomad do not have
-this absent-service read behavior. See
-[the known issue](limitations.md#zerops-deleted-member-service); a fix is
-planned for a later release.
+**Deleted member services (fixed in v0.5.0):** when a member's Zerops service
+no longer exists, Karakoram confirms the deletion through the member's recorded
+service ID and reports `MemberRuntimeAbsent` naming the member, instead of
+failing reconciliation; a queued `karactl clusters replace-member` can then
+proceed under the usual survivor and quorum checks. Platform authentication and
+transient API errors still fail observation. Do not delete managed member
+services by hand. With a v0.4.11 or older control plane, a missing member
+service blocked PostgreSQL HA reconciliation (since v0.2.0) and MySQL Group
+Replication/PXC reconciliation (since v0.4.0) with
+`zerops: service MEMBER not found`, and queued replacements stayed `Pending`;
+see [the known issue](limitations.md#zerops-deleted-member-service).
 
 See [Limitations](limitations.md) for shared control-plane, security, networking and engine constraints, and [Operations and troubleshooting](operations.md) for recovery procedures.
 

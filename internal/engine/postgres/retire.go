@@ -44,6 +44,13 @@ func (p *Core) retireMember(ctx context.Context, rc *engine.Context, s *state, m
 			return false, err
 		}
 		if runtime == nil {
+			absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, m.Name, m.ServiceID)
+			if err != nil {
+				return false, err
+			}
+			if !absent {
+				return false, engine.ErrUnavailable
+			}
 			m.ServiceID = ""
 			return false, nil
 		}

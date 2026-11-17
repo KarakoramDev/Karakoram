@@ -15,9 +15,24 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
 
 type quorumObservationContextKey struct{}
+
+// Transport-focused quorum fixtures keep their synthetic platform identities
+// aligned with the members whose native responses each test controls.
+type quorumObservationBackend struct {
+	infra.Backend
+	members *state
+}
+
+func (b quorumObservationBackend) GetService(_ context.Context, name string) (*infra.Service, error) {
+	if m := b.members.find(name); m != nil {
+		return &infra.Service{ID: m.ServiceID, Hostname: name, Kind: infra.KindRuntime, Status: infra.StatusRunning}, nil
+	}
+	return nil, nil
+}
 
 func quorumObservationFixture(t *testing.T, handler http.HandlerFunc) (*engine.Context, *state) {
 	t.Helper()
@@ -32,6 +47,7 @@ func quorumObservationFixture(t *testing.T, handler http.HandlerFunc) (*engine.C
 	for _, name := range []string{"mysql2", "mysql0", "mysql1"} {
 		s.Members = append(s.Members, &member{Name: name, Role: "data", ServiceID: name + "-id", Stage: "joined"})
 	}
+	rc.Backend = quorumObservationBackend{members: s}
 	return rc, s
 }
 
@@ -301,7 +317,7 @@ func TestPXCQuorumObservationRetryRetainsEarliestSafeBoundary(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(status)
 	})
 	_, rc, _ := setup(t, "cluster")
-	rc.Cluster.Spec.Provider, rc.Agents = "pxc", probe.Agents
+	rc.Cluster.Spec.Provider, rc.Agents, rc.Backend = "pxc", probe.Agents, probe.Backend
 	// Start with the actual persisted member/formation identity. Saving the
 	// first journal must not itself change identity and force all reads fresh.
 	s.UID, s.ConfigVersion, s.Topology = "quorum", 1, myspec.TopologyCluster

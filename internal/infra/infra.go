@@ -251,6 +251,47 @@ type Backend interface {
 	OpStatus(context.Context, Op) (OpState, error)
 }
 
+// ServiceIdentityLookup resolves a persisted service identity without relying on
+// hostname inventory. A nil result proves that identity has been deleted.
+// Existing backends without a separate identity endpoint retain GetService's
+// authoritative hostname semantics through ConfirmServiceAbsent.
+type ServiceIdentityLookup interface {
+	GetServiceByID(ctx context.Context, hostname, expectedID string) (*Service, error)
+}
+
+// ConfirmServiceAbsent fences absence against the member's persisted identity.
+// A live identity or hostname reuse is never evidence of deletion.
+func ConfirmServiceAbsent(ctx context.Context, b Backend, hostname, expectedID string) (bool, error) {
+	if expectedID == "" {
+		return false, ErrConflict
+	}
+	var service *Service
+	var err error
+	if lookup, ok := b.(ServiceIdentityLookup); ok {
+		service, err = lookup.GetServiceByID(ctx, hostname, expectedID)
+	} else {
+		service, err = b.GetService(ctx, hostname)
+	}
+	if err != nil {
+		return false, err
+	}
+	return ServiceIdentityAbsent(service, hostname, expectedID)
+}
+
+// ServiceIdentityAbsent classifies one lookup result exactly as
+// ConfirmServiceAbsent does. Without a ServiceIdentityLookup, that lookup is
+// GetService(hostname), so callers may classify a same-pass hostname read
+// instead of issuing it again.
+func ServiceIdentityAbsent(service *Service, hostname, expectedID string) (bool, error) {
+	if expectedID == "" {
+		return false, ErrConflict
+	}
+	if service != nil && (service.ID != expectedID || service.Hostname != hostname) {
+		return false, ErrConflict
+	}
+	return service == nil, nil
+}
+
 // FailedScaleRecoverer can reapply a terminally failed runtime's desired count
 // only when the owned desired specification is already natively healthy at that
 // count. False means no mutation occurred. A new operation must never fall back

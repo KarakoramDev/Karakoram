@@ -179,6 +179,9 @@ func (p *Core) volumeRecoverySafe(ctx context.Context, rc *engine.Context, s *st
 		if m.Removing || m.Offline || m.ConfirmedVolumeLost || m.RuntimeRecovery.VolumeLost || m.ProxyDraining || m.ProxyDrainOperation != "" || m.Stage != "joined" || pxcJoinRoutingFenced(s, m) {
 			return refuse("survivor " + m.Name + " is not an admitted online data member")
 		}
+		if err := donorRuntimePresent(ctx, rc, m); err != nil {
+			return refuse("survivor " + m.Name + " runtime identity is unavailable")
+		}
 		var gtid string
 		if pxc {
 			st, err := galeraStatus(ctx, rc, m.Name)

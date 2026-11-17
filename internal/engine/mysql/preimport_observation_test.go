@@ -15,6 +15,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+	"github.com/KarakoramDev/Karakoram/internal/infra"
 	"github.com/KarakoramDev/Karakoram/internal/store"
 )
 
@@ -178,7 +179,7 @@ func TestGaleraStatusBoundsNativeRequest(t *testing.T) {
 }
 
 func TestPXCInitialProcessAdmissionFollowsFormation(t *testing.T) {
-	p, rc, _ := setupPXC(t)
+	p, rc, b := setupPXC(t)
 	if _, err := p.Sync(t.Context(), rc); err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +194,7 @@ func TestPXCInitialProcessAdmissionFollowsFormation(t *testing.T) {
 	data := s.data()
 	for _, m := range data {
 		m.ServiceID, m.Stage = m.Name+"-id", "deployed"
+		b.services[m.Name] = &infra.Service{ID: m.ServiceID, Hostname: m.Name, Kind: infra.KindRuntime, Status: infra.StatusRunning}
 	}
 	phases := []struct {
 		name, state     string

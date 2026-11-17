@@ -123,7 +123,8 @@ func survivorsOnline(ctx context.Context, rc *engine.Context, s *state, old stri
 		if m.Name == old || lostRollbackPredecessor(s, old, m) || !pxcRetirementSurvivor(ctx, s, old, m.Name) {
 			continue
 		}
-		st, err := live(ctx, rc, m.Name)
+		// A deleted runtime's stale endpoint must not vouch for a survivor.
+		st, err := donorStatus(ctx, rc, m)
 		if err != nil || st.MemberState != "ONLINE" {
 			return engine.ErrUnavailable
 		}
@@ -663,6 +664,6 @@ func pxcRetirementSeedOnline(ctx context.Context, rc *engine.Context, s *state, 
 	if m == nil || m.Role != "data" || m.Name == old || m.Removing || m.Offline || m.Stage != "joined" || pxcJoinRoutingFenced(s, m) {
 		return false
 	}
-	status, err := live(ctx, rc, m.Name)
+	status, err := donorStatus(ctx, rc, m)
 	return err == nil && status.MemberState == "ONLINE"
 }

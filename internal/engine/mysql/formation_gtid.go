@@ -65,6 +65,13 @@ func (o pxcMappingOwner) acquire(ctx context.Context, rc *engine.Context, s *sta
 		}
 	}
 	if o.Formation != nil && o.Formation.JoinOnly {
+		seed := s.find(s.Formation.Seed)
+		if seed == nil {
+			return false, engine.ErrUnavailable
+		}
+		if err := donorRuntimePresent(ctx, rc, seed); err != nil {
+			return false, err
+		}
 		if o.Formation.FencedMembers == nil {
 			o.Formation.FencedMembers = map[string]bool{}
 		}
@@ -86,6 +93,13 @@ func (o pxcMappingOwner) acquire(ctx context.Context, rc *engine.Context, s *sta
 	fenced, err := fencePXCRestoreClients(ctx, rc, s, o.Operation.ID)
 	if err != nil || !fenced || o.Formation == nil {
 		return fenced, err
+	}
+	seed := s.find(s.Formation.Seed)
+	if seed == nil {
+		return false, engine.ErrUnavailable
+	}
+	if err := donorRuntimePresent(ctx, rc, seed); err != nil {
+		return false, err
 	}
 	changed := false
 	for _, m := range s.data() {
