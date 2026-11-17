@@ -299,7 +299,24 @@ Only database/data members receive encryption configuration. Proxies and
 stateless Supabase components remain independent of the database unlock state;
 their own files are not covered by database encryption.
 
+Encrypted PostgreSQL 18.6.1 preparation explicitly installs
+`percona-pg-tde18` and `percona-pg-tde18-client` at **1:2.2.2-1.noble**
+(extension SQL version **2.2**) alongside server **3:18.6-1.noble**.
+Bootstrap, physical replica seeding/promotion, restore and slot/archive recovery
+are natively qualified on 17.11.1 and 18.6.1. PostgreSQL 17's server package pulls
+its encryption extension as a dependency; PostgreSQL 18's does not.
+
 First initialization uses a private socket-only postmaster to install `pg_tde` in `postgres`, `template1` and `template0` and create server/default principal keys, then stops it. The first public start already encrypts WAL; bootstrap WAL contains only catalog/key-setup records, not user data. New databases inherit `tde_heap`, and `pg_tde.enforce_encryption` rejects plain heap tables.
+
+Failed encrypted PostgreSQL initialization reports the failing stage, bounded
+redacted command diagnostics and private-postmaster diagnostics in member
+bootstrap conditions and the operation message. A completed attempt with a
+structured native `42883` (`undefined_function`) from PostgreSQL's local function
+resolver for a required `pg_tde` API fails the operation; retrying the same
+extension cannot supply the missing API. Broker, network, I/O, timeout and
+unclassified native failures remain retryable and expose their latest error.
+Successful initialization clears the bootstrap condition. A changed bootstrap
+script, SQL or PostgreSQL configuration permits a corrected attempt.
 
 The revealed `postgres` superuser can relax `pg_tde.enforce_encryption` or create tables with the plain `heap` access method; such tables stay unencrypted until rewritten with `tde_heap`. Karakoram does not yet report this runtime relaxation; as stated in the threat model, encryption at rest is not protection against SQL administrators.
 
@@ -336,6 +353,8 @@ falls further behind than the cap recovers from the WAL archive without
 re-seeding, then resumes streaming. Shipped Patroni 4.1.5 drops and recreates
 lost managed physical slots during normal slot reconciliation when they are
 eligible for removal (not paused or ignored).
+On PostgreSQL 18, an invalidated slot refuses streaming until Patroni's next
+eligible slot cycle recreates it; archived replay alone does not restart streaming.
 
 ### MySQL and PXC
 

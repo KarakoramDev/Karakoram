@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -515,6 +516,16 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 			}
 			out = e.status(ctx, s, dataPaths(locked.DataDir()))
 			out.RetirementStopped = retirementStopped(locked, s, dataPaths(locked.DataDir()))
+			if s.Encryption != nil && !out.Running {
+				out.BootstrapError, out.BootstrapFailed = encryptionBootstrapFailure(dataPaths(locked.DataDir()))
+				if out.BootstrapFailed {
+					// Patroni retries its wrapper independently of configuration pulls.
+					// Preserve the completed native proof and stop rerunning that SQL.
+					if err := durableJSON(filepath.Join(dataPaths(locked.DataDir()).root, "encryption-bootstrap-terminal.json"), true); err != nil {
+						return err
+					}
+				}
+			}
 			if usesPatroni(s) && s.Role == pgspec.RoleData {
 				states, maintenance := locked.Snapshot()
 				e.mu.Lock()
@@ -525,13 +536,15 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 				since := e.bootstrapSince
 				e.mu.Unlock()
 				if !out.Running && !maintenance && !locked.Stopped("patroni") {
-					lines := locked.LogTail("patroni", 200)
-					out.BootstrapError = patroniBootstrapFailure(lines, states["patroni"], since)
-					if seed := patroniSeedFailure(lines, states["patroni"], since); seed != "" {
-						out.BootstrapError = seed
+					if out.BootstrapError == "" {
+						lines := locked.LogTail("patroni", 200)
+						out.BootstrapError = patroniBootstrapFailure(lines, states["patroni"], since)
+						if seed := patroniSeedFailure(lines, states["patroni"], since); seed != "" {
+							out.BootstrapError = seed
+						}
+						out.BootstrapFailed = bootstrapRestoreFailed(dataPaths(locked.DataDir()), states["patroni"], since)
 					}
-					out.BootstrapFailed = bootstrapRestoreFailed(dataPaths(locked.DataDir()), states["patroni"], since)
-					if out.BootstrapFailed {
+					if out.BootstrapFailed && strings.Contains(out.BootstrapError, "pgBackRest") {
 						out.BootstrapError = "pgBackRest error [032]: invalid option/configuration value"
 					}
 					e.mu.Lock()

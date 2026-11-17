@@ -280,25 +280,37 @@ func encryptionClearPendingLockedScript(p paths) string {
 func encryptionBootstrapScript(s pgspec.Spec, p paths) string {
 	bin := func(name string) string { return shellQuote(filepath.Join(s.BinDir, name)) }
 	ctl := bin("pg_ctl") + " -D " + shellQuote(p.pgdata)
-	options := "-c config_file=" + filepath.Join(p.root, "postgresql.conf") + " -c listen_addresses= -c pg_tde.wal_encrypt=off -c pg_tde.enforce_encryption=off -c default_table_access_method=heap -c archive_mode=off"
-	psql := bin("psql") + " -X -h " + shellQuote(p.socket) + " -U " + shellQuote(s.Superuser.Username) + " -v ON_ERROR_STOP=1"
+	options := "-c config_file=" + filepath.Join(p.root, "postgresql.conf") + " -c listen_addresses= -c pg_tde.wal_encrypt=off -c pg_tde.enforce_encryption=off -c default_table_access_method=heap -c archive_mode=off -c logging_collector=on -c log_destination=jsonlog -c log_error_verbosity=verbose -c log_directory=" + p.root + " -c log_filename=encryption-bootstrap-native"
+	psql := bin("psql") + " -X -h " + shellQuote(p.socket) + " -U " + shellQuote(s.Superuser.Username) + " -v ON_ERROR_STOP=1 -v VERBOSITY=verbose"
 	return "#!/bin/sh\nset -eu\numask 077\nexport PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\n" +
 		"exec 9>" + shellQuote(filepath.Join(p.root, encryptionBootstrapLock)) + "\n" +
 		"if [ \"${1-}\" = --no-wait ]; then flock -n -E 75 9; else flock -x 9; fi\n" +
 		"if [ -e " + shellQuote(filepath.Join(p.root, encryptionBootstrapReceipt)) + " ] || [ ! -e " + shellQuote(filepath.Join(p.root, encryptionBootstrapPending)) + " ]; then exit 0; fi\n" +
+		"if [ -e " + shellQuote(filepath.Join(p.root, "encryption-bootstrap-terminal.json")) + " ]; then exit 78; fi\n" +
+		"exec >" + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stderr")) + " 2>&1\n" +
+		"stage() { printf '%s\\n' \"$1\" > " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stage")) + "; }\n" +
+		"rm -f -- " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.exit")) + "\n" +
+		"finish() { rc=$?; " + ctl + " -m immediate -w stop 9>&- >/dev/null 2>&1 || :; printf '%s\\n' \"$rc\" > " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.exit")) + "; }\ntrap finish EXIT\ntrap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n" +
+		"stage postmaster-start\n" +
 		// Only the controlling shell may retain the lock after a native fork.
 		"if " + ctl + " status 9>&- >/dev/null 2>&1; then " + ctl + " -m fast -w stop 9>&-; fi\n" +
+		": > " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.log")) + "\n" +
+		": > " + shellQuote(filepath.Join(p.root, "encryption-bootstrap-native.json")) + "\n" +
 		ctl + " -l " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.log")) + " -o " + shellQuote(options) + " -w start 9>&-\n" +
-		"trap '" + strings.ReplaceAll(ctl, "'", "'\"'\"'") + " -m immediate -w stop 9>&- >/dev/null 2>&1' EXIT HUP INT TERM\n" +
+		"stage principal-key-setup\n" +
 		psql + " -d postgres -f " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.sql")) + " 9>&- >/dev/null\n" +
+		"stage template1-extension\n" +
 		psql + " -d template1 -c 'CREATE EXTENSION IF NOT EXISTS pg_tde' 9>&- >/dev/null\n" +
 		// Locale-specific databases are copied from template0, not template1.
 		// Install only pg_tde there, then restore its no-connections guard.
+		"stage template0-extension\n" +
 		psql + " -d postgres -c 'ALTER DATABASE template0 ALLOW_CONNECTIONS true' 9>&- >/dev/null\n" +
 		psql + " -d template0 -c 'CREATE EXTENSION IF NOT EXISTS pg_tde' 9>&- >/dev/null\n" +
 		psql + " -d postgres -c 'ALTER DATABASE template0 ALLOW_CONNECTIONS false' 9>&- >/dev/null\n" +
+		"stage postmaster-stop\n" +
 		ctl + " -m fast -w stop 9>&-\ntrap - EXIT HUP INT TERM\n" +
-		encryptionReceiptLockedScript(p)
+		encryptionReceiptLockedScript(p) +
+		"rm -f -- " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stage")) + " " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stderr")) + "\n"
 }
 
 func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
@@ -458,12 +470,22 @@ func initializeEncryption(ctx context.Context, s pgspec.Spec, p paths) error {
 	} else if err != nil {
 		return err
 	}
-	if _, err := command(ctx, "/bin/sh", filepath.Join(p.root, "bootstrap-encryption.sh"), "--no-wait"); err != nil {
+	if message, terminal := encryptionBootstrapFailure(p); terminal {
+		return errors.New(message)
+	}
+	if out, err := command(ctx, "/bin/sh", filepath.Join(p.root, "bootstrap-encryption.sh"), "--no-wait"); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 75 {
 			return &agent.RetryableApplyError{Err: errors.New("encrypted PostgreSQL bootstrap is in progress")}
 		}
-		return errors.New("encrypted PostgreSQL bootstrap failed")
+		message, terminal := encryptionBootstrapFailure(p)
+		if message == "" {
+			message = encryptionBootstrapDiagnostic("encrypted PostgreSQL bootstrap failed: " + err.Error() + "; stage=" + encryptionBootstrapTail(p, "encryption-bootstrap.stage", 128) + "; " + bootstrapDiagnosticPart(string(out), 400) + bootstrapDiagnosticPart(encryptionBootstrapTail(p, "encryption-bootstrap.stderr", 16<<10), 1600) + "; private postmaster: " + bootstrapDiagnosticPart(encryptionBootstrapTail(p, "encryption-bootstrap.log", 8<<10), 1000))
+		}
+		if terminal {
+			return errors.New(message)
+		}
+		return &agent.RetryableApplyError{Err: errors.New(message)}
 	}
 	return nil
 }

@@ -127,6 +127,39 @@ func TestEncryptedMemberConfigurationAndPackages(t *testing.T) {
 	}
 }
 
+func TestPostgres18EncryptionPackagesDoNotChangePlainPreparation(t *testing.T) {
+	p, rc, _ := setup(t, "single")
+	s := converge(t, p, rc)
+	rc.Cluster.Spec.Version = "18.6.1"
+	member := s.data()[0]
+	baseline, err := p.runtimeSpec(rc, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := strings.Join(baseline.Prepare, "\n")
+	if strings.Contains(plain, "percona-pg-tde") || !strings.Contains(plain, "percona-postgresql-18='3:18.6-1.noble'") {
+		t.Fatalf("plain PostgreSQL 18 preparation changed: %s", plain)
+	}
+	rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{}
+	encrypted, err := p.runtimeSpec(rc, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pin := range []string{"percona-pg-tde18='1:2.2.2-1.noble'", "percona-pg-tde18-client='1:2.2.2-1.noble'"} {
+		if !strings.Contains(strings.Join(encrypted.Prepare, "\n"), pin) {
+			t.Fatalf("missing qualified encryption package %s", pin)
+		}
+	}
+	rc.Cluster.Spec.Encryption = nil
+	after, err := p.runtimeSpec(rc, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(after.Prepare, "\n"); got != plain {
+		t.Fatal("encryption changed subsequent plain preparation bytes")
+	}
+}
+
 func TestRestoreEncryptionBoundaryAndProvenance(t *testing.T) {
 	for _, sourceEncrypted := range []bool{false, true} {
 		for _, targetEncrypted := range []bool{false, true} {

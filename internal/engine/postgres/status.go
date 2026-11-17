@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
@@ -443,6 +444,15 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 				member.Health = false
 			}
 			st := observation.status
+			if !st.Running && st.BootstrapError != "" {
+				message := observationErrorSummary(errors.New(st.BootstrapError))
+				engine.ApplyAgentDiagnostic(&member, message)
+				reason := "NativeBootstrapRetry"
+				if st.BootstrapFailed {
+					reason = "NativeBootstrapFailed"
+				}
+				processConditions = append(processConditions, domain.Condition{Type: "Bootstrap/" + m.Name, Status: "False", Reason: reason, Message: message, LastTransitionTime: now(rc)})
+			}
 			writer = writer || observation.agentHealthy && observation.err == nil && encryptionObservationReady(rc, observation.agent.Encryption) && st.Running && (st.Role == "primary" || st.Role == "standalone")
 		}
 		if m.Role == "data" {

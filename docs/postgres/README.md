@@ -44,6 +44,11 @@ samples) and executor spill files in `pgsql_tmp` remain plaintext. Replicas use
 and disable its page-checksum validation (`checksum-page=n`); PostgreSQL still
 verifies checksums on read after decryption.
 
+Encrypted 18.6.1 preparation additionally pins `percona-pg-tde18` and its client
+tools to **1:2.2.2-1.noble** (extension SQL **2.2**); the server package alone does
+not install them. Native bootstrap, replica seeding/promotion, restore and
+slot/archive recovery are qualified on 17.11.1 and 18.6.1.
+
 For encrypted clusters, `max_slot_wal_keep_size` defaults to 20% of the member's
 data volume (minimum 1 GiB), recomputed after disk resize; explicit parameters
 override it. Replicas exceeding the cap recover from the WAL archive and
@@ -58,6 +63,12 @@ Encrypted initialization first runs a private socket-only postmaster, installs
 stops it. The first public start already encrypts WAL; bootstrap WAL contains
 catalog/key setup only, not user data. New databases inherit `tde_heap`, and
 `pg_tde.enforce_encryption` rejects plain heap tables.
+
+Bootstrap failures expose their stage and bounded, redacted native diagnostics
+through member bootstrap conditions and the operation message. Missing required
+`pg_tde` functions proven by PostgreSQL's structured local `42883` diagnostic fail
+the operation; transient and unknown failures keep retrying visibly. See
+[initialization diagnostics](../encryption.md#postgresql-and-supabase).
 
 Major-version upgrades of encrypted clusters are refused in v0.5.0 with
 `major-version upgrade of encrypted clusters is not supported in this release; restore a logical copy into a new encrypted cluster`.

@@ -32,6 +32,7 @@ func TestNativeEncryptedSlotArchive(t *testing.T) {
 	if bin == "" || backrest == "" || weed == "" {
 		t.Skip("pinned pg_tde, pgBackRest 2.60 and SeaweedFS native binaries required")
 	}
+	major := nativeEncryptionMajor(t, bin)
 	if !filepath.IsAbs(bin) || !filepath.IsAbs(backrest) || !filepath.IsAbs(weed) {
 		t.Fatal("native slot proof requires absolute pinned binary paths")
 	}
@@ -66,6 +67,7 @@ func TestNativeEncryptedSlotArchive(t *testing.T) {
 	}
 	makeSpec := func(p paths) pgspec.Spec {
 		s := encryptedSpec()
+		s.Major = major
 		s.BinDir, s.ListenHost = bin, ""
 		s.Postgres.ClientCIDRs = nil
 		// Explicitly small, not the volume-relative production default.
@@ -293,6 +295,15 @@ func TestNativeEncryptedSlotArchive(t *testing.T) {
 		}
 		// Explicitly prove S3 holds the removed segment before restart.
 		backup("archive-get", segment, filepath.Join(dir, "removed-source-wal"))
+		// Run the shipped Patroni 4.1.5 slot cycle on both majors, rather than
+		// expecting pg_ctl to manage slots. PostgreSQL 18 rejects streaming on
+		// the invalidated slot until this drop/recreate cycle has run.
+		// https://github.com/patroni/patroni/blob/v4.1.5/patroni/postgresql/slots.py#L387-L409
+		// https://github.com/patroni/patroni/blob/v4.1.5/patroni/postgresql/slots.py#L450-L459
+		// https://github.com/patroni/patroni/blob/v4.1.5/patroni/postgresql/slots.py#L593-L608
+		t.Logf("running Patroni 4.1.5 invalidated-slot cycle on PostgreSQL %d", major)
+		sql("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name='native_permanent' AND slot_type='physical' AND wal_status='lost' AND NOT active")
+		sql("SELECT pg_create_physical_replication_slot('native_permanent',true) WHERE NOT EXISTS (SELECT FROM pg_replication_slots WHERE slot_name='native_permanent' AND slot_type='physical')")
 		replica = start(rs, rp)
 		if err := replica.QueryRow(ctx, "SHOW primary_slot_name").Scan(&configuredSlot); err != nil || configuredSlot != "native_permanent" {
 			t.Fatalf("restarted replica lost primary_slot_name: %q: %v", configuredSlot, err)

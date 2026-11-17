@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/KarakoramDev/Karakoram/internal/agent"
 	"github.com/KarakoramDev/Karakoram/internal/agent/keybroker"
 	"github.com/KarakoramDev/Karakoram/internal/agent/supabase/initsql"
 	"github.com/KarakoramDev/Karakoram/internal/encryption"
@@ -75,6 +77,7 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 	if bin == "" {
 		t.Skip("KARAKORAM_TEST_PGTDE_BIN is not set")
 	}
+	major := nativeEncryptionMajor(t, bin)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "pg-tde-")
@@ -101,6 +104,7 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 	go func() { _ = broker.Serve(ln) }()
 	s := encryptedSpec()
 	s.BinDir = bin
+	s.Major = major
 	s.ListenHost = ""
 	s.Postgres.ClientCIDRs = nil
 	s.Encryption.BrokerURL = "https://" + ln.Addr().String()
@@ -129,7 +133,8 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 		t.Helper()
 		out, err := exec.CommandContext(ctx, binary, args...).CombinedOutput()
 		if err != nil {
-			t.Fatalf("%s: %v\n%s", filepath.Base(binary), err, out)
+			message, _ := encryptionBootstrapFailure(p)
+			t.Fatalf("%s: %v\n%s\n%s", filepath.Base(binary), err, out, message)
 		}
 	}
 	password := filepath.Join(p.root, "initdb.password")
@@ -148,6 +153,35 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 	if err = beginEncryptionBootstrap(s, p); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("native-failure-diagnostics", func(t *testing.T) {
+		sqlPath := filepath.Join(p.root, "encryption-bootstrap.sql")
+		original, err := os.ReadFile(sqlPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(sqlPath, []byte("SELECT pg_tde_native_missing();\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err = initializeEncryption(ctx, s, p)
+		var retry *agent.RetryableApplyError
+		if err == nil || errors.As(err, &retry) || !strings.Contains(err.Error(), "42883") || !strings.Contains(err.Error(), "pg_tde_native_missing") {
+			t.Fatalf("missing native API did not produce terminal diagnostic: %v", err)
+		}
+		// A repaired rendering resets the failed-attempt receipt.
+		if err = os.Remove(filepath.Join(p.root, "encryption-bootstrap.exit")); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(sqlPath, []byte("DO $$ BEGIN RAISE EXCEPTION 'broker temporarily unavailable'; END $$;\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err = initializeEncryption(ctx, s, p)
+		if !errors.As(err, &retry) || !strings.Contains(err.Error(), "broker temporarily unavailable") {
+			t.Fatalf("transient native error was terminal or silent: %v", err)
+		}
+		if err = os.WriteFile(sqlPath, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if err = initSingle(ctx, nil, s, p); err != nil {
 		t.Fatal(err)
 	}
@@ -338,4 +372,18 @@ func TestNativeEncryptedBootstrap(t *testing.T) {
 	if err = exec.CommandContext(ctx, ctl, "-D", p.pgdata, "-l", filepath.Join(p.root, "postgres.log"), "-o", "-c config_file="+filepath.Join(p.root, "postgresql.conf")+" -c listen_addresses=", "-t", "10", "-w", "start").Run(); err == nil {
 		t.Fatal("encrypted PostgreSQL started without its key broker")
 	}
+}
+
+func nativeEncryptionMajor(t *testing.T, bin string) int {
+	t.Helper()
+	want, err := strconv.Atoi(os.Getenv("KARAKORAM_TEST_PG_MAJOR"))
+	if err != nil || want != 17 && want != 18 {
+		t.Fatal("KARAKORAM_TEST_PG_MAJOR must explicitly select 17 or 18")
+	}
+	out, err := exec.CommandContext(t.Context(), filepath.Join(bin, "postgres"), "--version").CombinedOutput()
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(out)), "postgres (PostgreSQL) "+strconv.Itoa(want)+".") {
+		t.Fatalf("required PostgreSQL major %d: %v: %s", want, err, out)
+	}
+	t.Logf("native runtime: %s", strings.TrimSpace(string(out)))
+	return want
 }

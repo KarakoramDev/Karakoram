@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"reflect"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
@@ -310,9 +309,10 @@ func live(ctx context.Context, rc *engine.Context, name string) (pgspec.StatusRe
 	return out, err
 }
 func nativeBootstrapError(name string, st pgspec.StatusResponse) error {
-	// pgBackRest [032] is OptionInvalidValueError: retrying the same assigned
-	// configuration cannot repair it. Other native failures remain retryable.
-	if st.Running || !st.BootstrapFailed || !strings.Contains(st.BootstrapError, "pgBackRest error [032]") {
+	// Only the agent's deterministic native bootstrap evidence is terminal.
+	// Missing pg_tde functions (SQLSTATE 42883) cannot heal by retrying the same
+	// extension package; broker, I/O, timeout and all unknown failures can.
+	if st.Running || !st.BootstrapFailed {
 		return nil
 	}
 	return engine.Invalid("member %s native bootstrap failed: %s", name, observationErrorSummary(errors.New(st.BootstrapError)))

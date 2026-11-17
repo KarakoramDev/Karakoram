@@ -32,6 +32,7 @@ func TestNativeEncryptedPromotion(t *testing.T) {
 		t.Skip("pinned pg_tde, pgBackRest 2.60 and SeaweedFS native binaries required")
 	}
 	version, err := exec.CommandContext(t.Context(), backrest, "version").CombinedOutput()
+	major := nativeEncryptionMajor(t, bin)
 	if err != nil || strings.TrimSpace(string(version)) != "pgBackRest 2.60.0" {
 		t.Fatalf("required pgBackRest 2.60.0: %v: %s", err, version)
 	}
@@ -72,6 +73,7 @@ func TestNativeEncryptedPromotion(t *testing.T) {
 				s.Postgres.ClientCIDRs = nil
 				s.Postgres.Parameters = map[string]string{"wal_keep_size": "0", "max_wal_size": "64MB", "min_wal_size": "32MB"}
 				s.Backup = &pgspec.Backup{Repository: pgspec.Repository{S3: s3, Path: "/promotion", Stanza: "native"}, ArchiveTimeoutSeconds: 60}
+				s.Major = major
 				if encrypted {
 					s.Encryption.BrokerURL = "https://" + ln.Addr().String()
 					s.Encryption.CAFile = filepath.Join(p.root, "broker-ca.pem")

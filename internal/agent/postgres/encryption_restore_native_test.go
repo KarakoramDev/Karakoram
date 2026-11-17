@@ -46,6 +46,7 @@ func testNativeEncryptedRestore(t *testing.T, ha bool) {
 		t.Fatal("native restore requires absolute pinned pgBackRest, pg_tde and SeaweedFS paths")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	major := nativeEncryptionMajor(t, bin)
 	defer cancel()
 	version, err := exec.CommandContext(ctx, pgbackrest, "version").CombinedOutput()
 	if err != nil || strings.TrimSpace(string(version)) != "pgBackRest 2.60.0" {
@@ -118,6 +119,7 @@ func testNativeEncryptedRestore(t *testing.T, ha bool) {
 	}
 	makeSpec := func(p paths, entry, repositoryPath string) pgspec.Spec {
 		s := encryptedSpec()
+		s.Major = major
 		s.BinDir, s.ListenHost = bin, ""
 		s.ServerCert, s.CAPEM = nil, ""
 		s.Postgres.ClientCIDRs = nil
@@ -356,13 +358,21 @@ func nativeRestoreS3(t *testing.T, ctx context.Context, weed, dir string) pgspec
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Keep every reservation live until launch; closing each listener inside
+	// port() lets the kernel return the same ephemeral port twice.
+	var reservations []net.Listener
+	defer func() {
+		for _, ln := range reservations {
+			_ = ln.Close()
+		}
+	}()
 	port := func() string {
 		t.Helper()
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer ln.Close()
+		reservations = append(reservations, ln)
 		return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	}
 	s3port := port()
@@ -377,6 +387,12 @@ func nativeRestoreS3(t *testing.T, ctx context.Context, weed, dir string) pgspec
 	defer log.Close()
 	cmd := exec.CommandContext(ctx, weed, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, log, log
+	for _, ln := range reservations {
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reservations = nil
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

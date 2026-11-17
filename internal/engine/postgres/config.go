@@ -73,6 +73,12 @@ func (p *Core) runtimeSpec(rc *engine.Context, m *member) (infra.RuntimeSpec, er
 		for i := range prepare {
 			prepare[i] = strings.ReplaceAll(prepare[i], "percona-pgbackrest='1:2.59.1-1.noble'", "percona-pgbackrest='1:2.60.0-1+4.7.noble'")
 		}
+		if major(rc.Cluster.Spec.Version) == 18 {
+			// PostgreSQL 18.6.1 does not bundle pg_tde in the server package.
+			// Native bootstrap/seed/restore qualification uses pg_tde SQL 2.2,
+			// packaged as 1:2.2.2-1.noble with matching physical-copy/WAL tools.
+			prepare = append(prepare, "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y percona-pg-tde18='1:2.2.2-1.noble' percona-pg-tde18-client='1:2.2.2-1.noble'")
+		}
 	}
 	if m.Role == "proxy" {
 		a, err := nativeartifacts.Get("proxysql")
