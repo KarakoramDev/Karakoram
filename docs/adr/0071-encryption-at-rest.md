@@ -38,6 +38,19 @@ Supported engines in v1: `postgres` (PostgreSQL 17 and 18 for `single`, `ha` and
 
 Rotation: the KMS key can be rotated in the KMS at any time; `POST /clusters/{cluster}/encryption/rotate` rewraps every keyring entry under the newest KMS key version without exposing plaintext (Transit `rewrap`) and, for PostgreSQL and MySQL/PXC, rotates the engine master keys online (`pg_tde` new principal/server keys; `ALTER INSTANCE ROTATE INNODB|BINLOG MASTER KEY`). The CRK itself is not rotated in v1: rotating it would require re-encrypting every stored engine key and re-keying every backup repository; the KEK rotation protects the CRK at rest and engine-key rotation limits data-key lifetime.
 
+For Group Replication, InnoDB rotation runs on the primary and replicates; binlog
+master-key rotation is local on every member and does not lift `super_read_only`.
+For PXC, all three rotations (InnoDB, binlog and GCACHE) run per member on one
+pinned SQL connection with `SET SESSION wsrep_on=OFF`, restored before returning
+the connection to the pool. A failed restoration discards the connection.
+This avoids total-order replication of member-local binlog re-encryption.
+Completion requires the expected GR membership ONLINE or every PXC member
+Primary/Synced at the expected cluster size. The KMS rewrap is not rolled back
+if engine rotation or verification fails: the operation, rotation condition and
+`lastRotation` record the committed KMS version and bounded, redacted native
+failure. Retries may create additional engine-key versions; old versions remain
+retained for existing data and backups.
+
 ### Who talks to the KMS
 
 The **control plane** holds the KMS provider configuration (address, Transit mount and key, CA) and — automatic mode only — the KMS credential, sealed under `KARAKORAM_MASTER_KEY` in the generic records table exactly like backup-storage credentials. This is the one place a KMS credential is persisted, and it is unavoidable for unattended unlock; it never leaves the control plane. The control plane never receives a plaintext CRK after the create-time check.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,6 +132,7 @@ func TestRotateEncryptionKeysVisitsEveryDataMember(t *testing.T) {
 				t.Fatal("unencrypted rotation changed engine keys", err)
 			}
 			rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "manual"}
+			rc.Encryption = memberEncryptionSource{config: &agentapi.EncryptionConfig{Mode: "manual", Active: "cluster-1", ClusterUID: "cluster"}}
 			for range 2 {
 				if err := p.RotateEngineKeys(t.Context(), rc); err != nil {
 					t.Fatal(err)
@@ -146,5 +148,56 @@ func TestRotateEncryptionKeysVisitsEveryDataMember(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRotationRejectsLostMembershipAndPreservesNativeFailure(t *testing.T) {
+	for _, topology := range []string{"group", "cluster"} {
+		for _, nativeFailure := range []bool{false, true} {
+			t.Run(topology+fmt.Sprint(nativeFailure), func(t *testing.T) {
+				var p *Core
+				var rc *engine.Context
+				var b *fakeBackend
+				if topology == "cluster" {
+					p, rc, b = setupPXC(t)
+				} else {
+					p, rc, b = setup(t, topology)
+				}
+				converge(t, p, rc, b)
+				rc.Cluster.Spec.Encryption = &domain.EncryptionSpec{Mode: "automatic"}
+				old := b.action
+				rotated := false
+				b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+					if r.URL.Path == "/v1/mysql/"+myspec.ActionRotateEncryption {
+						rotated = true
+						if nativeFailure {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusConflict)
+							_ = json.NewEncoder(w).Encode(agentapi.ErrorResponse{Error: "ALTER INSTANCE ROTATE BINLOG MASTER KEY: Error 3785: failed to decrypt the file password"})
+						} else {
+							_, _ = w.Write([]byte("{}"))
+						}
+						return true
+					}
+					if rotated && r.URL.Path == "/v1/mysql/"+myspec.ActionGaleraStatus {
+						_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterSize: 1, ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true})
+						return true
+					}
+					if rotated && r.URL.Path == "/v1/mysql/"+myspec.ActionStatus {
+						_ = json.NewEncoder(w).Encode(myspec.StatusResponse{MemberState: "ONLINE", GroupView: &myspec.GroupView{}})
+						return true
+					}
+					return old != nil && old(w, r, name)
+				}
+				err := p.RotateEngineKeys(t.Context(), rc)
+				want := "rotation verification on member"
+				if nativeFailure {
+					want = "Error 3785"
+				}
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("wanted %q, got %v", want, err)
+				}
+			})
+		}
 	}
 }

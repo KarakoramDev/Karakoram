@@ -55,6 +55,15 @@ go test -tags integration -count=1 -v -timeout 20m ./internal/agent/mysql \
 
 The raw group proof waits through native shutdown/transport transients by replaying only the same durable clone intent. Every retry requires a matching request and native baseline already on disk; it cannot issue a new CLONE after a lost reply. The injected restart interruption must still be observed explicitly, and production readiness/process-exit fences remain enforced.
 
+The encrypted rotation proofs are `TestNativeEncryptedGroupRotation` and
+`TestNativeEncryptedGaleraRotation` (integration tag). The Galera case allows
+three minutes per member startup/restart, matching the production encrypted SST
+deadline, with the fixture's SST initial-data timeout also set to three minutes.
+It allows eighteen minutes overall; run it with `-timeout 20m`. Upstream SST
+listener discovery also scans host processes, so a busy process table can delay
+the transfer before the donor receives its request. Rotation, cold-broker restart,
+encrypted-table and historical-binlog assertions remain required.
+
 With [Percona Server](https://docs.percona.com/percona-server/) and compatible XtraBackup selected, physical recovery additionally requires:
 
 ```sh

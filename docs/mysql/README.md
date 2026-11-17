@@ -65,10 +65,12 @@ and [backup limits](backups.md#encryption-at-rest). Migration requires `mysqldum
 into a new encrypted cluster; dumps explicitly requesting `ENCRYPTION='N'` are
 not automatically converted.
 
-PXC engine-key rotation includes `ALTER INSTANCE ROTATE GCACHE MASTER KEY`
-alongside InnoDB and binlog master-key rotation. GCACHE rotation takes effect
-cluster-wide, so a single rotation operation can create several key versions;
-all versions are retained. Encryption is supported only on 8.4.
+PXC rotates InnoDB, binlog and GCACHE master keys locally on each member with
+session replication disabled, avoiding Galera total-order replication of local
+binlog re-encryption. GR rotates InnoDB keys through the primary and local binlog
+keys on every member without changing `super_read_only`. Both topologies verify
+all expected members after rotation. Old key versions remain available on retry;
+a failed engine rotation does not undo an already committed KMS keyring rewrap.
 
 ## Create
 

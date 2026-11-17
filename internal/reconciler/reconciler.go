@@ -1314,7 +1314,11 @@ func (m *Manager) runOperation(ctx context.Context, p engine.Provider, rc *engin
 			if op.Phase == domain.PhaseCancelled {
 				op.Message = op.Kind + " cancelled safely at checkpoint " + op.Step
 			} else {
-				op.Message = op.Kind + " completed successfully"
+				if op.Kind == "encryption-rotate" && opResult.Message != "" {
+					op.Message = opResult.Message
+				} else {
+					op.Message = op.Kind + " completed successfully"
+				}
 			}
 		}
 		if op.Kind == domain.OperationRestore {
@@ -1322,9 +1326,6 @@ func (m *Manager) runOperation(ctx context.Context, p engine.Provider, rc *engin
 			if opErr != nil {
 				c.Status.Phase, c.Status.Message = domain.PhaseDegraded, op.Message
 			}
-		}
-		if op.Kind == "encryption-rotate" {
-			setEncryptionRotationStatus(c, op, string(op.Phase), op.Message, rc.Clock.Now())
 		}
 	}
 	// Provisioning needed by an operation is opt-in and follows RunOperation,
@@ -1412,6 +1413,10 @@ func (m *Manager) runOperation(ctx context.Context, p engine.Provider, rc *engin
 	c.Status.Message = boundedMessage(redact.Diagnostic(c.Status.Message), 512)
 	op.Message = boundedMessage(redact.Diagnostic(op.Message), 1024)
 	op.LastError = boundedMessage(redact.Diagnostic(op.LastError), 1024)
+	if op.Kind == "encryption-rotate" && opResult.Done {
+		// Completion owns this outcome, after any observation replaced status.
+		setEncryptionRotationStatus(c, op, string(op.Phase), op.Message, rc.Clock.Now())
+	}
 	if err := m.opts.Store.UpdateOperationAndClusterState(ctx, op, c); err != nil {
 		return 0, err
 	}

@@ -182,8 +182,19 @@ Or call `POST /clusters/orders/encryption/rotate?namespace=NS` with `{}` in auto
 
 Karakoram rewraps the cluster keyring under the newest KEK version without reading plaintext CRKs, then rotates PostgreSQL principal/server keys or MySQL/PXC InnoDB and binlog engine keys; PXC also runs `ALTER INSTANCE ROTATE GCACHE MASTER KEY`. The CRK itself is not rotated. Keep old KMS versions decryptable while any retained ciphertext requires them; rewrapping current state does not rewrite older control-plane state backups.
 
-PXC GCACHE master-key rotation takes effect cluster-wide, so one rotation
-operation can create several GCACHE key versions. All versions are retained.
+Group Replication rotates InnoDB master keys on the primary (the statement is
+replicated) and binlog master keys locally on every member, without lifting
+`super_read_only`. PXC rotates InnoDB, binlog and GCACHE keys on each member
+with `wsrep_on=OFF` on a pinned session, then restores the session setting.
+Successful completion requires all expected GR members ONLINE, or every PXC
+member Primary/Synced with the expected cluster size.
+
+The keyring rewrap is committed before engine rotation. If a later rotation or
+membership check fails, the operation and `lastRotation` report Failed, explicitly
+identify the committed KMS key version and include bounded native diagnostics.
+This does not roll back the rewrap or remove old engine keys. After repairing
+member health, submit a new rotation request; another engine-key version is safe
+because earlier versions remain available.
 PostgreSQL principal-key rotation is serialized with running backups and replica
 seeding and waits for them to finish.
 

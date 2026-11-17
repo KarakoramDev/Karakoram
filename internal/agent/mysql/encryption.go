@@ -4,16 +4,23 @@
 package mysql
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agent"
+	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/encryption"
 	"github.com/KarakoramDev/Karakoram/internal/engine/mysql/myspec"
+	"github.com/KarakoramDev/Karakoram/internal/redact"
 )
 
 var encryptedServerOptions = [...]string{
@@ -98,15 +105,12 @@ func (e *Runner) encryptionRoutes(mux *http.ServeMux, n *agent.Node) {
 			if err != nil {
 				return err
 			}
-			for _, statement := range encryptionRotationStatements(s) {
-				if _, err := db.ExecContext(r.Context(), statement); err != nil {
-					return errors.New("engine key rotation failed")
-				}
-			}
-			return nil
+			return rotateEncryptionKeys(r.Context(), db, s)
 		})
 		if err != nil {
-			http.Error(w, "engine key rotation unavailable", http.StatusConflict)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(agentapi.ErrorResponse{Error: rotationDiagnostic(err)})
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -121,4 +125,61 @@ func encryptionRotationStatements(s myspec.Spec) []string {
 		statements = append(statements, "ALTER INSTANCE ROTATE GCACHE MASTER KEY")
 	}
 	return statements
+}
+
+// Session switches must share the connection with every rotation statement.
+// GR's InnoDB rotation is replicated from the primary; binlog keys are local
+// and can be rotated without lifting the secondary's super_read_only fence.
+func rotateEncryptionKeys(ctx context.Context, db *sql.DB, s myspec.Spec) (err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if s.Galera != nil {
+		var enabled bool
+		if err = conn.QueryRowContext(ctx, "SELECT @@SESSION.wsrep_on").Scan(&enabled); err != nil {
+			return err
+		}
+		if _, err = conn.ExecContext(ctx, "SET SESSION wsrep_on=OFF"); err != nil {
+			return err
+		}
+		defer func() {
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			value := "OFF"
+			if enabled {
+				value = "ON"
+			}
+			if _, restoreErr := conn.ExecContext(restoreCtx, "SET SESSION wsrep_on="+value); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("restore wsrep_on: %w", restoreErr))
+				// Never return a session with replication disabled to the pool.
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}()
+	}
+	statements := encryptionRotationStatements(s)
+	if s.GroupReplication != nil {
+		var role string
+		if err = conn.QueryRowContext(ctx, "SELECT MEMBER_ROLE FROM performance_schema.replication_group_members WHERE MEMBER_ID=@@server_uuid AND MEMBER_STATE='ONLINE'").Scan(&role); err != nil {
+			return fmt.Errorf("rotation requires ONLINE group membership: %w", err)
+		}
+		if role != "PRIMARY" {
+			statements = statements[1:]
+		}
+	}
+	for _, statement := range statements {
+		if _, err = conn.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	return nil
+}
+
+func rotationDiagnostic(err error) string {
+	message := redact.Diagnostic(err.Error())
+	if len(message) > 768 {
+		message = message[:768]
+	}
+	return message
 }

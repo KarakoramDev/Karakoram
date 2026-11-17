@@ -56,7 +56,7 @@ type rotationProvider struct {
 func (p *rotationProvider) RotateEngineKeys(context.Context, *engine.Context) error {
 	p.calls++
 	if p.fail {
-		return errors.New("must not expose engine detail")
+		return errors.New("engine-key rotation failed on member db2: Error 1290: server is running with super_read_only")
 	}
 	return nil
 }
@@ -95,8 +95,8 @@ func TestEncryptionRotationAttempt(t *testing.T) {
 			if !result.Done || (err != nil) != tc.wantError {
 				t.Fatalf("done=%v err=%v", result.Done, err)
 			}
-			if err != nil && strings.Contains(err.Error(), "must not expose") {
-				t.Fatal("engine details leaked")
+			if tc.fail && (err == nil || !strings.Contains(err.Error(), "rewrapped under key version 2") || !strings.Contains(err.Error(), "Error 1290")) {
+				t.Fatal("partial success or native failure lost", err)
 			}
 			if tc.mode == encryption.ModeManual && !tc.credential {
 				if !strings.Contains(err.Error(), "restart") {
@@ -119,6 +119,13 @@ func TestEncryptionRotationAttempt(t *testing.T) {
 			}
 			if c.Status.Encryption == nil || c.Status.Encryption.LastRotation == nil {
 				t.Fatal("rotation outcome not projected")
+			}
+			wantPhase := "Succeeded"
+			if tc.wantError {
+				wantPhase = "Failed"
+			}
+			if c.Status.Encryption.LastRotation.Phase != wantPhase {
+				t.Fatal("incorrect rotation outcome", c.Status.Encryption.LastRotation)
 			}
 			if err := st.UpdateClusterState(t.Context(), c); err != nil {
 				t.Fatal(err)

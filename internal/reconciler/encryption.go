@@ -13,6 +13,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/encryption"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/kms"
+	"github.com/KarakoramDev/Karakoram/internal/redact"
 )
 
 const manualRotationCredentialUnavailable = "manual encryption rotation credential is unavailable after a control-plane restart, expiry or previous attempt; submit a new rotation request with a one-time credential"
@@ -23,8 +24,12 @@ func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *e
 	if c.Spec.Encryption == nil {
 		return result, engine.Invalid("cluster is not encrypted")
 	}
+	rewrapped, keyVersion := 0, 0
 	defer func() {
-		phase, message := "Succeeded", "KMS keyring rewrap and supported engine-key rotation completed"
+		if rotationErr != nil && rewrapped > 0 {
+			rotationErr = fmt.Errorf("encryption rotation: KMS keyring rewrapped under key version %d (%d entries committed); %w; prior engine keys retained", keyVersion, rewrapped, rotationErr)
+		}
+		phase, message := "Succeeded", result.Message
 		if rotationErr != nil {
 			phase, message = "Failed", rotationErr.Error()
 		}
@@ -68,6 +73,7 @@ func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *e
 		return result, engine.Invalid("encryption keyring is unavailable")
 	}
 	key := domain.KMSKeyIdentity{Name: identity.Name, Version: identity.Version, MinDecryptVersion: identity.MinDecryptVersion, Rotatable: identity.Rotatable}
+	keyVersion = key.Version
 	for _, entry := range entries {
 		if entry.Imported || entry.ClusterUID != c.Spec.Encryption.UID {
 			continue
@@ -79,13 +85,15 @@ func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *e
 		if err := m.opts.Store.RewrapKeyringEntry(ctx, entry.Owner, entry.ID, entry.Wrapped, wrapped, key, rc.Clock.Now()); err != nil {
 			return result, errors.New("encryption rotation could not persist the rewrapped key")
 		}
+		rewrapped++
 	}
 	// No credential survives this attempt or appears in an operation checkpoint.
 	if rotator, ok := p.(engine.EncryptionRotator); ok {
 		if err := rotator.RotateEngineKeys(ctx, rc); err != nil {
-			return result, errors.New("engine-key rotation failed; check member health and submit a new rotation request")
+			return result, fmt.Errorf("%s; check member health and submit a new rotation request", boundedMessage(redact.Diagnostic(err.Error()), 768))
 		}
 	}
+	result.Message = fmt.Sprintf("KMS keyring rewrapped under key version %d; supported engine-key rotation completed", key.Version)
 	return result, nil
 }
 func rotationKMSFailure(err error) error {
