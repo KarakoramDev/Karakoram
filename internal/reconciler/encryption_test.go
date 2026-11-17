@@ -21,6 +21,8 @@ import (
 
 type rotationKeystore struct{}
 
+type rotationRewrapHookKey struct{}
+
 func (rotationKeystore) Close() error { return nil }
 
 func (rotationKeystore) Identity(context.Context) (kms.KeyIdentity, error) {
@@ -32,7 +34,10 @@ func (rotationKeystore) Wrap(context.Context, []byte, []byte) ([]byte, error) {
 func (rotationKeystore) Unwrap(context.Context, []byte, []byte) ([]byte, error) {
 	return nil, kms.ErrUnsupported
 }
-func (rotationKeystore) Rewrap(_ context.Context, wrapped, aad []byte) ([]byte, error) {
+func (rotationKeystore) Rewrap(ctx context.Context, wrapped, aad []byte) ([]byte, error) {
+	if hook, ok := ctx.Value(rotationRewrapHookKey{}).(func()); ok {
+		hook()
+	}
 	return append(append([]byte(nil), wrapped...), 2), nil
 }
 func (rotationKeystore) Delegate(context.Context, []byte, []byte, time.Duration) (kms.Delegation, error) {
@@ -49,12 +54,16 @@ func init() {
 
 type rotationProvider struct {
 	fakeProvider
-	calls int
-	fail  bool
+	calls  int
+	fail   bool
+	rotate func(context.Context, *engine.Context) error
 }
 
-func (p *rotationProvider) RotateEngineKeys(context.Context, *engine.Context) error {
+func (p *rotationProvider) RotateEngineKeys(ctx context.Context, rc *engine.Context) error {
 	p.calls++
+	if p.rotate != nil {
+		return p.rotate(ctx, rc)
+	}
 	if p.fail {
 		return errors.New("engine-key rotation failed on member db2: Error 1290: server is running with super_read_only")
 	}
@@ -82,7 +91,7 @@ func TestEncryptionRotationAttempt(t *testing.T) {
 			if err := st.CreateCluster(store.WithEncryptionCreate(t.Context(), []domain.KeyringEntry{entry}, ""), c); err != nil {
 				t.Fatal(err)
 			}
-			op := &domain.Operation{ID: "rotation-op", Cluster: c.Name, Kind: "encryption-rotate"}
+			op := &domain.Operation{ID: "rotation-op", Cluster: c.Name, Kind: "encryption-rotate", Phase: domain.PhaseRunning}
 			if err := st.EnqueueOperation(t.Context(), op); err != nil {
 				t.Fatal(err)
 			}

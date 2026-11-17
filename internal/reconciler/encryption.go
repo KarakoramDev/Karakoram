@@ -5,8 +5,10 @@ package reconciler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/domain"
@@ -17,6 +19,45 @@ import (
 )
 
 const manualRotationCredentialUnavailable = "manual encryption rotation credential is unavailable after a control-plane restart, expiry or previous attempt; submit a new rotation request with a one-time credential"
+
+// Remote effects and SQLite cannot commit together. Consume the attempt before
+// contacting KMS or any engine member, and never replay an interrupted attempt.
+type encryptionRotationCheckpoint struct {
+	AttemptConsumed bool     `json:"attemptConsumed"`
+	KeyVersion      int      `json:"keyVersion,omitempty"`
+	Rewrapped       int      `json:"rewrapped,omitempty"`
+	MembersDone     []string `json:"membersDone,omitempty"`
+}
+
+func interruptedEncryptionRotation(op *domain.Operation) error {
+	if len(op.Checkpoint) == 0 {
+		return nil
+	}
+	var cp encryptionRotationCheckpoint
+	if err := json.Unmarshal(op.Checkpoint, &cp); err != nil || !cp.AttemptConsumed {
+		return engine.Invalid("encryption rotation checkpoint is invalid; inspect the previous attempt before submitting a new rotation request")
+	}
+	message := "encryption rotation: previous attempt was interrupted; outcome may be partial"
+	if cp.Rewrapped > 0 {
+		message += fmt.Sprintf("; KMS keyring rewrapped under key version %d (%d entries committed)", cp.KeyVersion, cp.Rewrapped)
+	}
+	if len(cp.MembersDone) > 0 {
+		message += "; engine-key rotation completed on members: " + strings.Join(cp.MembersDone, ", ")
+	}
+	return engine.Invalid("%s; inspect member health and submit a new rotation request; prior engine keys retained", message)
+}
+
+func (m *Manager) checkpointEncryptionRotation(ctx context.Context, rc *engine.Context, op *domain.Operation, cp encryptionRotationCheckpoint, message string) error {
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return err
+	}
+	op.Checkpoint = raw
+	op.Phase = domain.PhaseRunning
+	op.Message = message
+	setEncryptionRotationStatus(rc.Cluster, op, "Running", message, rc.Clock.Now())
+	return m.opts.Store.UpdateOperationAndClusterState(ctx, op, rc.Cluster)
+}
 
 func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *engine.Context, op *domain.Operation) (result engine.OpResult, rotationErr error) {
 	result.Done = true
@@ -35,9 +76,12 @@ func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *e
 		}
 		setEncryptionRotationStatus(c, op, phase, message, rc.Clock.Now())
 	}()
-	setEncryptionRotationStatus(c, op, "Running", "Rewrapping the keyring before rotating supported engine keys", rc.Clock.Now())
-	if err := m.opts.Store.UpdateClusterState(ctx, c); err != nil {
-		return result, errors.New("encryption rotation could not persist its running state")
+	if err := interruptedEncryptionRotation(op); err != nil {
+		return result, err
+	}
+	cp := encryptionRotationCheckpoint{AttemptConsumed: true}
+	if err := m.checkpointEncryptionRotation(ctx, rc, op, cp, "Rewrapping the keyring before rotating supported engine keys"); err != nil {
+		return result, errors.New("encryption rotation could not persist its attempt-consumed checkpoint")
 	}
 	provider, err := m.opts.Store.GetKMSProvider(ctx, c.Namespace, c.Spec.Encryption.KMS)
 	if err != nil {
@@ -86,10 +130,24 @@ func (m *Manager) rotateEncryption(ctx context.Context, p engine.Provider, rc *e
 			return result, errors.New("encryption rotation could not persist the rewrapped key")
 		}
 		rewrapped++
+		cp.KeyVersion, cp.Rewrapped = keyVersion, rewrapped
+		message := fmt.Sprintf("KMS keyring rewrapped under key version %d (%d entries committed); engine-key rotation pending", keyVersion, rewrapped)
+		if err := m.checkpointEncryptionRotation(ctx, rc, op, cp, message); err != nil {
+			return result, errors.New("encryption rotation could not persist its rewrap progress")
+		}
 	}
 	// No credential survives this attempt or appears in an operation checkpoint.
 	if rotator, ok := p.(engine.EncryptionRotator); ok {
-		if err := rotator.RotateEngineKeys(ctx, rc); err != nil {
+		rotationContext := *rc
+		rotationContext.RotationProgress = func(ctx context.Context, member string) error {
+			cp.MembersDone = append(cp.MembersDone, member)
+			message := fmt.Sprintf("KMS keyring rewrapped under key version %d (%d entries committed); engine-key rotation completed on members: %s", keyVersion, rewrapped, strings.Join(cp.MembersDone, ", "))
+			if err := m.checkpointEncryptionRotation(ctx, rc, op, cp, message); err != nil {
+				return errors.New("encryption rotation could not persist completed member progress")
+			}
+			return nil
+		}
+		if err := rotator.RotateEngineKeys(ctx, &rotationContext); err != nil {
 			return result, fmt.Errorf("%s; check member health and submit a new rotation request", boundedMessage(redact.Diagnostic(err.Error()), 768))
 		}
 	}

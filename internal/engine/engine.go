@@ -247,12 +247,15 @@ type Context struct {
 	Secrets   SecretStore
 	// Encryption is nil when the installation has no encryption wiring (tests).
 	Encryption EncryptionSource
-	Store      ClusterStore
-	Events     Recorder
-	Agents     AgentDialer
-	Artifact   ArtifactSource
-	Logger     *slog.Logger
-	Clock      Clock
+	// RotationProgress durably records a completed member before another member
+	// is rotated. A persistence error must stop the single-attempt operation.
+	RotationProgress func(context.Context, string) error
+	Store            ClusterStore
+	Events           Recorder
+	Agents           AgentDialer
+	Artifact         ArtifactSource
+	Logger           *slog.Logger
+	Clock            Clock
 	// ObservationEpoch is unique per CP process and shared with the API.
 	// Availability embeddings must supply the same nonempty value to both;
 	// timestamps alone cannot distinguish old snapshots after clock steps.

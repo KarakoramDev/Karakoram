@@ -1186,7 +1186,12 @@ func (m *Manager) runOperation(ctx context.Context, p engine.Provider, rc *engin
 			preparationStopped = opResult.Done || opErr != nil
 		}
 	}
-	if terminal {
+	if op.Kind == "encryption-rotate" && len(op.Checkpoint) > 0 {
+		// Check the durable latch before deadlines, dependencies or missing
+		// manual credentials can hide committed partial progress.
+		opResult.Done = true
+		opErr = interruptedEncryptionRotation(op)
+	} else if terminal {
 		opResult.Done = true
 		opErr = errors.New(op.Message)
 	} else if preparationStopped {

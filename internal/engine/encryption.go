@@ -34,8 +34,9 @@ type EncryptionSource interface {
 // EncryptionRotator is implemented by providers that can rotate engine master
 // keys online. The generic rotate operation first rewraps every keyring entry
 // under the newest KMS key version, then calls RotateEngineKeys once per
-// operation attempt; implementations must be idempotent (a retried rotation
-// creating one more engine key version is acceptable, losing one is not).
+// operation. The reconciler durably consumes the attempt before any side effect;
+// interrupted attempts fail without replay. Implementations must not retry
+// native rotations and must retain previously referenced keys on partial failure.
 type EncryptionRotator interface {
 	RotateEngineKeys(ctx context.Context, rc *Context) error
 }
