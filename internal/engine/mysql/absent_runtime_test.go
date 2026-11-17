@@ -702,6 +702,10 @@ func TestPXCReplacementPreflightFencesRuntimeIdentities(t *testing.T) {
 			prior := b.action
 			targetCalls := 0
 			b.action = func(w http.ResponseWriter, r *http.Request, name string) bool {
+				if r.URL.Path == "/v1/mysql/"+myspec.ActionGaleraStatus {
+					_ = json.NewEncoder(w).Encode(myspec.GaleraStatusResponse{ClusterSize: len(s.data()), ClusterStatus: "Primary", LocalStateComment: "Synced", Ready: true, Connected: true})
+					return true
+				}
 				if name == target.Name && r.URL.Path == "/v1/mysql/"+myspec.ActionStatus {
 					targetCalls++
 					if identity.member == target.Name {
