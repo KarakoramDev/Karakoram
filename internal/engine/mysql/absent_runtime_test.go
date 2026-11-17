@@ -678,7 +678,7 @@ func (b replacementIdentityBackend) GetServiceByID(ctx context.Context, name, id
 }
 
 func TestPXCReplacementPreflightFencesRuntimeIdentities(t *testing.T) {
-	for _, scenario := range []string{"absent-target", "unavailable-peer", "absent-peer-stale-endpoint", "target-identity-error", "peer-identity-error"} {
+	for _, scenario := range []string{"absent-target", "unavailable-peer", "absent-peer-stale-endpoint", "target-identity-error", "peer-identity-error", "confirmed-loss-target-identity-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			p, rc, b := setupPXC(t)
 			converge(t, p, rc, b)
@@ -687,6 +687,7 @@ func TestPXCReplacementPreflightFencesRuntimeIdentities(t *testing.T) {
 				t.Fatal(err)
 			}
 			target, peer := s.data()[0], s.data()[1]
+			target.ConfirmedVolumeLost = scenario == "confirmed-loss-target-identity-error"
 			s.Formation.Seed = target.Name
 			identity := replacementIdentityBackend{fakeBackend: b, member: target.Name}
 			if strings.HasPrefix(scenario, "peer-") || scenario == "absent-peer-stale-endpoint" {
@@ -720,7 +721,7 @@ func TestPXCReplacementPreflightFencesRuntimeIdentities(t *testing.T) {
 				return prior != nil && prior(w, r, name)
 			}
 			err = preflightGaleraEvictionReplacement(t.Context(), rc, s, target)
-			if scenario == "absent-target" {
+			if scenario == "absent-target" || target.ConfirmedVolumeLost {
 				if err != nil || s.Formation.Seed == target.Name || s.Formation.Seed == "" || targetCalls != 0 {
 					t.Fatalf("absent target not admitted with present donor: seed=%s calls=%d err=%v", s.Formation.Seed, targetCalls, err)
 				}

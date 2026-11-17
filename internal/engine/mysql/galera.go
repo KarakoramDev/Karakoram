@@ -299,17 +299,19 @@ func preflightGaleraEvictionReplacement(ctx context.Context, rc *engine.Context,
 	ctx = freshMySQLReads(ctx)
 	// Neither confirmed volume loss nor identity-confirmed runtime absence can
 	// supply target status. Both still require every peer/donor proof below.
-	absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, old.Name, old.ServiceID)
-	if err != nil {
-		return fmt.Errorf("waiting for runtime identity of replacement target %s before allocating a replacement: %w: %w", old.Name, engine.ErrUnavailable, err)
-	}
-	if !old.ConfirmedVolumeLost && !absent {
-		status, err := live(ctx, rc, old.Name)
+	if !old.ConfirmedVolumeLost {
+		absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, old.Name, old.ServiceID)
 		if err != nil {
-			return fmt.Errorf("waiting for fresh status of replacement target %s before allocating a replacement: %w: %w", old.Name, engine.ErrUnavailable, err)
+			return fmt.Errorf("waiting for runtime identity of replacement target %s before allocating a replacement: %w: %w", old.Name, engine.ErrUnavailable, err)
 		}
-		if !status.GaleraEvicted {
-			return nil // No changed policy for successfully observed legacy agents.
+		if !absent {
+			status, err := live(ctx, rc, old.Name)
+			if err != nil {
+				return fmt.Errorf("waiting for fresh status of replacement target %s before allocating a replacement: %w: %w", old.Name, engine.ErrUnavailable, err)
+			}
+			if !status.GaleraEvicted {
+				return nil // No changed policy for successfully observed legacy agents.
+			}
 		}
 	}
 	var evicted, unavailable []string
