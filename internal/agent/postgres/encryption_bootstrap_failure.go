@@ -83,6 +83,11 @@ func encryptionBootstrapFailure(p paths) (string, bool) {
 		defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
 	}
 	if _, err := os.Stat(filepath.Join(p.root, encryptionBootstrapReceipt)); err == nil {
+		if locked {
+			// A receipt can survive a crash before the cleanup that follows it.
+			// Keep retrying cleanup on observations; never read completed logs.
+			_ = clearEncryptionBootstrapPending(p)
+		}
 		return "", false
 	}
 	if _, err := os.Stat(filepath.Join(p.root, encryptionBootstrapPending)); err != nil {

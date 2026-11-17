@@ -291,7 +291,8 @@ func encryptionBootstrapScript(s pgspec.Spec, p paths) string {
 	return "#!/bin/sh\nset -eu\numask 077\nexport PGPASSFILE=" + shellQuote(filepath.Join(p.root, "backup.pgpass")) + "\n" +
 		"exec 9>" + shellQuote(filepath.Join(p.root, encryptionBootstrapLock)) + "\n" +
 		"if [ \"${1-}\" = --no-wait ]; then flock -n -E 75 9; else flock -x 9; fi\n" +
-		"if [ -e " + shellQuote(filepath.Join(p.root, encryptionBootstrapReceipt)) + " ] || [ ! -e " + shellQuote(filepath.Join(p.root, encryptionBootstrapPending)) + " ]; then exit 0; fi\n" +
+		"if [ -e " + shellQuote(filepath.Join(p.root, encryptionBootstrapReceipt)) + " ]; then\n" + encryptionClearPendingLockedScript(p) + "exit 0\nfi\n" +
+		"if [ ! -e " + shellQuote(filepath.Join(p.root, encryptionBootstrapPending)) + " ]; then exit 0; fi\n" +
 		"if [ -e " + shellQuote(filepath.Join(p.root, "encryption-bootstrap-terminal.json")) + " ]; then exit 78; fi\n" +
 		"exec >" + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stderr")) + " 2>&1\n" +
 		"stage() { printf '%s\\n' \"$1\" > " + shellQuote(filepath.Join(p.root, "encryption-bootstrap.stage")) + "; }\n" +
@@ -466,7 +467,14 @@ func initializeEncryption(ctx context.Context, s pgspec.Spec, p paths) error {
 		return nil
 	}
 	if _, err := os.Stat(filepath.Join(p.root, encryptionBootstrapReceipt)); err == nil {
-		return nil
+		unlock, err := lockEncryptionBootstrap(p)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		// Receipt publication and cleanup are separate durable steps. Replay
+		// cleanup after a crash or a previous unlink/fsync failure.
+		return clearEncryptionBootstrapPending(p)
 	} else if !os.IsNotExist(err) {
 		return err
 	}

@@ -68,8 +68,15 @@ Bootstrap failures expose only allowlisted stage, fixed category/message,
 SQLSTATE, severity and trusted local origin through member bootstrap conditions
 and operation messages. Native message text and raw stderr/log tails are never
 published; classification deletes raw output and retains only a sanitized record.
-Success deletes all bootstrap output. Missing required `pg_tde` functions proven
-by PostgreSQL's structured local `42883` diagnostic fail the operation; transient
+Success deletes all bootstrap output.
+
+Cleanup is replayed by status/apply after receipt publication, so an interrupted
+cleanup cannot leave raw bootstrap output permanently retained. Bootstrap input
+replacement and evidence invalidation share the native wrapper's lock; a busy
+wrapper makes configuration apply retry without altering its active attempt.
+
+Missing required `pg_tde` functions proven by PostgreSQL's structured local `42883`
+diagnostic fail the operation; transient
 and unknown failures keep retrying visibly. Physical recovery invalidates local
 bootstrap diagnostics even when that recovery fails. See
 [initialization diagnostics](../encryption.md#postgresql-and-supabase).

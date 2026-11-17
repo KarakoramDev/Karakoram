@@ -478,27 +478,9 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	if err != nil {
 		return nil, err
 	}
-	changed := []string{}
-	for _, f := range files {
-		mode := os.FileMode(0600)
-		if f.executable {
-			mode = 0700
-		}
-		if unchangedFile(filepath.Join(p.root, f.name), f.content, mode) {
-			continue
-		}
-		if err = n.WriteFile(filepath.Join("postgres", f.name), []byte(f.content), mode); err != nil {
-			return nil, err
-		}
-		changed = append(changed, f.name)
-		if f.name == "bootstrap-encryption.sh" || f.name == "encryption-bootstrap.sql" || f.name == "postgresql.conf" {
-			// A new bootstrap/configuration can repair a deterministic API error.
-			for _, name := range encryptionBootstrapObsoleteFiles {
-				if err = os.Remove(filepath.Join(p.root, name)); err != nil && !os.IsNotExist(err) {
-					return nil, err
-				}
-			}
-		}
+	changed, err := writeRenderedPostgresFiles(n, p, files, s.Encryption != nil)
+	if err != nil {
+		return nil, err
 	}
 	if s.Bootstrap == nil || s.Bootstrap.Method != "restore" {
 		if err = cleanupRestoreFiles(p); err != nil {
@@ -757,3 +739,42 @@ func parseVersion(output string, proxy bool) string {
 }
 
 var _ agent.Engine = (*Runner)(nil)
+
+// Replace the bootstrap inputs and invalidate their evidence in one critical
+// section shared with Patroni's independent encrypted bootstrap wrapper.
+func writeRenderedPostgresFiles(n *agent.Node, p paths, files []renderedFile, encrypted bool) ([]string, error) {
+	if _, err := os.Stat(filepath.Join(p.root, encryptionBootstrapPending)); err == nil {
+		encrypted = true
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if encrypted {
+		unlock, err := lockEncryptionBootstrap(p)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
+	changed := []string{}
+	for _, f := range files {
+		mode := os.FileMode(0600)
+		if f.executable {
+			mode = 0700
+		}
+		if unchangedFile(filepath.Join(p.root, f.name), f.content, mode) {
+			continue
+		}
+		if err := n.WriteFile(filepath.Join("postgres", f.name), []byte(f.content), mode); err != nil {
+			return nil, err
+		}
+		changed = append(changed, f.name)
+		if f.name == "bootstrap-encryption.sh" || f.name == "encryption-bootstrap.sql" || f.name == "postgresql.conf" {
+			for _, name := range encryptionBootstrapObsoleteFiles {
+				if err := os.Remove(filepath.Join(p.root, name)); err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
+			}
+		}
+	}
+	return changed, nil
+}

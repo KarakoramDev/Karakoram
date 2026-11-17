@@ -77,6 +77,11 @@ func TestEncryptionBootstrapHTTPStatus(t *testing.T) {
 					}
 					s := encryptedSpec()
 					s.Topology = topology
+					if topology == pgspec.TopologyHA {
+						s.CAPEM, s.ServerCert = testTLS(t)
+						s.Peers = []pgspec.Peer{{Name: s.Member, Host: "localhost", Etcd: "voter"}}
+						s.Etcd = &pgspec.Etcd{State: "new", Token: "test", InitialCluster: s.Member + "=https://localhost:2380"}
+					}
 					raw, err := json.Marshal(s)
 					if err != nil {
 						t.Fatal(err)
@@ -125,6 +130,10 @@ func TestEncryptionBootstrapHTTPStatus(t *testing.T) {
 					if err := e.node.WithLock(ctx, func(n *agent.Node) error {
 						if (len(n.Config().EngineSpec) > 0) != publish {
 							return errors.New("fixture published configuration despite failed first apply")
+						}
+						if publish {
+							_, err := decodeSpec(n.Config())
+							return err
 						}
 						return nil
 					}); err != nil {
