@@ -277,6 +277,9 @@ func (m *memberEncryption) run(ctx context.Context) {
 			state, reason = encryption.StateLocked, "delegation already redeemed or expired"
 			delay = 5 * time.Second
 		}
+		if errors.Is(err, kms.ErrKeyNotFound) || (errors.As(err, &remote) && remote.Code == agentapi.EncryptionErrKMSKeyNotFound) {
+			state, reason = encryption.StateKMSKeyNotFound, "configured KMS key not found"
+		}
 		if errors.Is(err, kms.ErrKeyMismatch) || errors.Is(err, encryption.ErrRecord) {
 			state, reason = encryption.StateKeyMismatch, "key verification failed"
 		}

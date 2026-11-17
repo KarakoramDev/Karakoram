@@ -49,11 +49,26 @@ func kmsFailure(err error) response {
 		return fail(http.StatusFailedDependency, agentapi.EncryptionErrKMSUnreachable, "KMS is unreachable")
 	case errors.Is(err, kms.ErrDenied):
 		return fail(http.StatusFailedDependency, agentapi.EncryptionErrKMSDenied, "KMS denied the request")
+	case errors.Is(err, kms.ErrKeyNotFound):
+		message := "Configured KMS key not found"
+		var missing *kms.KeyNotFoundError
+		if errors.As(err, &missing) && missing.Name != "" {
+			message += ": " + missing.Name
+		}
+		return fail(http.StatusFailedDependency, "kms_error", message)
 	case errors.Is(err, kms.ErrInvalidConfig), errors.Is(err, kms.ErrUnsupported):
 		return invalidField("kms", domain.ReasonInvalid, "KMS configuration or requested capability is invalid")
 	default:
 		return fail(http.StatusFailedDependency, "kms_error", "KMS key operation failed")
 	}
+}
+
+// The private protocol carries a typed classification without changing public API codes.
+func kmsAgentFailure(err error) response {
+	if errors.Is(err, kms.ErrKeyNotFound) {
+		return fail(http.StatusFailedDependency, agentapi.EncryptionErrKMSKeyNotFound, "Configured KMS key not found")
+	}
+	return kmsFailure(err)
 }
 func openKMS(ctx context.Context, p *domain.KMSProvider, credential []byte) (kms.Keystore, error) {
 	plugin, ok := kms.Lookup(p.Type)
@@ -208,6 +223,9 @@ func (s *Server) kmsProvider(ctx context.Context, name string, in input) respons
 			}
 			if errors.Is(probeErr, kms.ErrDenied) {
 				message = "KMS denied verification"
+			}
+			if errors.Is(probeErr, kms.ErrKeyNotFound) {
+				message = "Configured KMS key not found"
 			}
 		}
 		at := time.Now().UTC()
@@ -585,7 +603,7 @@ func encryptionUnlockEligibility(c *domain.Cluster, name string, at time.Time) (
 		}
 		state := member.Agent.Encryption
 		switch state {
-		case encryption.StateLocked, encryption.StateUnlocked, encryption.StateUnlocking, encryption.StateKeyMismatch, encryption.StateKMSUnreachable:
+		case encryption.StateLocked, encryption.StateUnlocked, encryption.StateUnlocking, encryption.StateKeyMismatch, encryption.StateKMSUnreachable, encryption.StateKMSKeyNotFound:
 		default:
 			state = "Unknown"
 		}

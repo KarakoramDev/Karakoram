@@ -3941,7 +3941,7 @@ export type components = {
             configVersion?: number;
             connected: boolean;
             /** @enum {string} */
-            encryption?: "Locked" | "Unlocking" | "Unlocked" | "KMSUnreachable" | "KeyMismatch" | "Unknown";
+            encryption?: "Locked" | "Unlocking" | "Unlocked" | "KMSUnreachable" | "KMSKeyNotFound" | "KeyMismatch" | "Unknown";
             encryptionReason?: string;
             /** Format: date-time */
             lastSeenAt?: string;

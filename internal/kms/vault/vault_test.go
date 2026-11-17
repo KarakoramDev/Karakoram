@@ -240,6 +240,7 @@ func TestErrorsAndMalformedResponses(t *testing.T) {
 		{400, "transit/decrypt/cluster", false, kms.ErrKeyMismatch}, {400, "transit/rewrap/cluster", false, kms.ErrKeyMismatch},
 		{400, "sys/wrapping/unwrap", true, kms.ErrDelegationSpent}, {403, "sys/wrapping/lookup", true, kms.ErrDelegationSpent},
 		{404, "transit/keys/cluster", false, kms.ErrInvalidConfig},
+		{404, "auth/approle/login", false, kms.ErrInvalidConfig},
 	} {
 		t.Run(fmt.Sprintf("%d-%s", tc.status, tc.path), func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -275,6 +276,75 @@ func TestErrorsAndMalformedResponses(t *testing.T) {
 	_, _, e := k.request(context.Background(), "GET", "transit/keys/cluster", "synthetic", nil, 0, false)
 	if !errors.Is(e, kms.ErrUnreachable) || strings.Contains(e.Error(), address) {
 		t.Fatalf("transport error: %v", e)
+	}
+}
+
+func TestMissingTransitKeyResponse(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want error
+	}{
+		{`{"errors":["encryption key not found"]}`, kms.ErrKeyNotFound},
+		{`{"errors":["ciphertext or signature version is invalid"]}`, kms.ErrKeyMismatch},
+		{`{"errors":["sensitive encryption key not found material"]}`, kms.ErrKeyMismatch},
+		{`not json`, kms.ErrKeyMismatch},
+		{`{"errors":["encryption key not found"],"padding":"` + strings.Repeat("x", 8<<10) + `"}`, kms.ErrKeyMismatch},
+	} {
+		for _, operation := range []string{"decrypt", "rewrap"} {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, tc.body)
+			}))
+			k, err := newStore(publicConfig(s.URL, "token"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = k.request(t.Context(), "POST", k.path(operation), "synthetic", nil, 0, false)
+			k.client.CloseIdleConnections()
+			s.Close()
+			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "sensitive") {
+				t.Fatalf("%s classification: %v", operation, err)
+			}
+		}
+	}
+}
+
+func TestMissingTransitKeyReadResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path, body string
+		want                     error
+	}{
+		{"missing key", "GET", "transit/keys/cluster", `{"errors":[]}`, kms.ErrKeyNotFound},
+		{"unsupported mount", "GET", "transit/keys/cluster", `{"errors":["no handler for route \"transit/keys/cluster\". route entry not found."]}`, kms.ErrInvalidConfig},
+		{"proxy HTML", "GET", "transit/keys/cluster", `<html><body>404 Not Found</body></html>`, kms.ErrInvalidConfig},
+		{"no errors field", "GET", "transit/keys/cluster", `{}`, kms.ErrInvalidConfig},
+		{"null errors", "GET", "transit/keys/cluster", `{"errors":null}`, kms.ErrInvalidConfig},
+		{"wrong method", "POST", "transit/keys/cluster", `{"errors":[]}`, kms.ErrInvalidConfig},
+		{"wrong operation", "GET", "transit/decrypt/cluster", `{"errors":[]}`, kms.ErrInvalidConfig},
+		{"wrong mount", "GET", "other/keys/cluster", `{"errors":[]}`, kms.ErrInvalidConfig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer s.Close()
+			k, err := newStore(publicConfig(s.URL, "token"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer k.Close()
+			_, _, err = k.request(t.Context(), tc.method, tc.path, "synthetic", nil, 0, false)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("classification: %v, want %v", err, tc.want)
+			}
+			if tc.want == kms.ErrKeyNotFound {
+				var missing *kms.KeyNotFoundError
+				if !errors.As(err, &missing) || missing.Name != "transit/cluster" {
+					t.Fatalf("missing public key name: %v", err)
+				}
+			}
+		})
 	}
 }
 

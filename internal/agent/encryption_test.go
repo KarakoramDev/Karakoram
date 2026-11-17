@@ -303,6 +303,7 @@ func TestEncryptionFailureStateProjection(t *testing.T) {
 		handle              []byte
 	}{
 		{"unreachable", encryption.StateKMSUnreachable, "key service unavailable", http.StatusServiceUnavailable, nil},
+		{"missing-key", encryption.StateKMSKeyNotFound, "configured KMS key not found", http.StatusFailedDependency, nil},
 		{"spent", encryption.StateLocked, "delegation already redeemed or expired", http.StatusOK, []byte("spent")},
 		{"mismatch", encryption.StateKeyMismatch, "key verification failed", http.StatusOK, bytes.Repeat([]byte{2}, 32)},
 	} {
@@ -310,6 +311,9 @@ func TestEncryptionFailureStateProjection(t *testing.T) {
 			m := encryptionFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if tt.status != http.StatusOK {
 					w.WriteHeader(tt.status)
+					if tt.status == http.StatusFailedDependency {
+						_ = json.NewEncoder(w).Encode(map[string]string{"code": agentapi.EncryptionErrKMSKeyNotFound, "message": "sensitive-upstream"})
+					}
 					return
 				}
 				delegation(w, tt.handle)

@@ -262,7 +262,7 @@ func (c *Client) requestBytes(ctx context.Context, hc *http.Client, method, path
 				}
 				if json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&diagnostic) == nil {
 					switch diagnostic.Code {
-					case EncryptionErrKMSUnreachable, EncryptionErrKMSDenied, "kms_error":
+					case EncryptionErrKMSUnreachable, EncryptionErrKMSDenied, EncryptionErrKMSKeyNotFound, "kms_error":
 						code = diagnostic.Code
 					}
 				}

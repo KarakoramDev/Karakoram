@@ -201,7 +201,7 @@ type response struct {
 	} `json:"wrap_info"`
 }
 
-// request deliberately discards server errors and transport details: both can contain secrets.
+// request discards upstream diagnostics after bounded classification: they may contain secrets.
 func (k *keystore) request(ctx context.Context, method, path, token string, body any, ttl time.Duration, spent bool) (response, int, error) {
 	var out response
 	var input []byte
@@ -241,8 +241,13 @@ func (k *keystore) request(ctx context.Context, method, path, token string, body
 			kind = kms.ErrDelegationSpent
 		case status == 401 || status == 403:
 			kind = kms.ErrDenied
+		case k.missingKeyResponse(r.Body, method, path, status):
+			kind = kms.ErrKeyNotFound
 		case status == 400 && (strings.Contains(path, "/decrypt/") || strings.Contains(path, "/rewrap/")):
 			kind = kms.ErrKeyMismatch
+		}
+		if kind == kms.ErrKeyNotFound {
+			return out, status, &kms.KeyNotFoundError{Name: k.cfg.TransitMount + "/" + k.cfg.KeyName}
 		}
 		return out, status, fmt.Errorf("vault: %w", kind)
 	}
@@ -259,6 +264,29 @@ func (k *keystore) request(ctx context.Context, method, path, token string, body
 		return out, status, fmt.Errorf("vault: invalid KMS response: %w", kms.ErrUnreachable)
 	}
 	return out, status, nil
+}
+
+// Only exact public Transit error strings are recognized; no upstream text escapes.
+func (k *keystore) missingKeyResponse(body io.Reader, method, path string, status int) bool {
+	readKey := method == http.MethodGet && path == k.path("keys") && status == http.StatusNotFound
+	decryptKey := method == http.MethodPost && (path == k.path("decrypt") || path == k.path("rewrap")) && status == http.StatusBadRequest
+	if !readKey && !decryptKey {
+		return false
+	}
+	b, err := io.ReadAll(io.LimitReader(body, (8<<10)+1))
+	defer clear(b)
+	var diagnostic struct {
+		Errors []string `json:"errors"`
+	}
+	if err != nil || len(b) > 8<<10 || json.Unmarshal(b, &diagnostic) != nil {
+		return false
+	}
+	// A missing key's read endpoint returns {"errors":[]}; an absent mount
+	// instead reports "no handler for route". Do not infer absence from 404.
+	if readKey {
+		return diagnostic.Errors != nil && len(diagnostic.Errors) == 0
+	}
+	return len(diagnostic.Errors) == 1 && diagnostic.Errors[0] == "encryption key not found"
 }
 
 func (k *keystore) call(ctx context.Context, method, path string, body any, ttl time.Duration) (response, error) {

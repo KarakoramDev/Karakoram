@@ -234,7 +234,7 @@ func (s *Server) agentEncryptionUnlock(w http.ResponseWriter, r *http.Request, c
 		defer encryption.Zero(provider.Credential)
 		ks, err := openKMS(r.Context(), provider, provider.Credential)
 		if err != nil {
-			_ = kmsFailure(err).write(w)
+			_ = kmsAgentFailure(err).write(w)
 			return
 		}
 		defer ks.Close()
@@ -244,7 +244,7 @@ func (s *Server) agentEncryptionUnlock(w http.ResponseWriter, r *http.Request, c
 				for _, d := range delegations {
 					encryption.Zero(d.Handle)
 				}
-				_ = kmsFailure(err).write(w)
+				_ = kmsAgentFailure(err).write(w)
 				return
 			}
 			delegations = append(delegations, agentapi.EncryptionDelegation{Entry: entry.ID, Handle: d.Handle, ExpiresAt: d.ExpiresAt})

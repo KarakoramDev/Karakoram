@@ -34,6 +34,7 @@ const (
 	StateUnlocking      = "Unlocking"
 	StateUnlocked       = "Unlocked"
 	StateKMSUnreachable = "KMSUnreachable"
+	StateKMSKeyNotFound = "KMSKeyNotFound"
 	StateKeyMismatch    = "KeyMismatch"
 )
 

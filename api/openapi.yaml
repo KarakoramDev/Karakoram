@@ -13396,8 +13396,8 @@ components:
       properties:
         encryption:
           type: string
-          enum: [Locked, Unlocking, Unlocked, KMSUnreachable, KeyMismatch, Unknown]
-          x-enum-varnames: [AgentStatusEncryptionLocked, AgentStatusEncryptionUnlocking, AgentStatusEncryptionUnlocked, AgentStatusEncryptionKMSUnreachable, AgentStatusEncryptionKeyMismatch, AgentStatusEncryptionUnknown]
+          enum: [Locked, Unlocking, Unlocked, KMSUnreachable, KMSKeyNotFound, KeyMismatch, Unknown]
+          x-enum-varnames: [AgentStatusEncryptionLocked, AgentStatusEncryptionUnlocking, AgentStatusEncryptionUnlocked, AgentStatusEncryptionKMSUnreachable, AgentStatusEncryptionKMSKeyNotFound, AgentStatusEncryptionKeyMismatch, AgentStatusEncryptionUnknown]
         encryptionReason: {type: string}
         connected:
           type: boolean

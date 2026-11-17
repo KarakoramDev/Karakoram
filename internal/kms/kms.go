@@ -28,6 +28,8 @@ var (
 	ErrUnreachable = errors.New("kms: KMS unreachable")
 	// ErrDenied marks authentication or authorization failures (401/403).
 	ErrDenied = errors.New("kms: KMS denied the request")
+	// ErrKeyNotFound marks a configured KMS key that does not exist.
+	ErrKeyNotFound = errors.New("kms: key not found")
 	// ErrInvalidConfig marks a public configuration or credential that cannot be used.
 	ErrInvalidConfig = errors.New("kms: invalid configuration")
 	// ErrDelegationSpent marks a delegation that was already redeemed or expired.
@@ -36,6 +38,14 @@ var (
 	// or associated data (wrong key, wrong cluster binding, tampered blob).
 	ErrKeyMismatch = errors.New("kms: wrapped key does not match KMS key or binding")
 )
+
+// KeyNotFoundError carries only the configured public key name, never a KMS diagnostic.
+type KeyNotFoundError struct {
+	Name string
+}
+
+func (e *KeyNotFoundError) Error() string { return ErrKeyNotFound.Error() }
+func (e *KeyNotFoundError) Unwrap() error { return ErrKeyNotFound }
 
 // KeyIdentity names the KMS key that wraps cluster root keys. It is public.
 type KeyIdentity struct {

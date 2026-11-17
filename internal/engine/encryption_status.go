@@ -34,7 +34,7 @@ func ApplyAgentEncryption(member *domain.MemberStatus, report *agentapi.Encrypti
 
 func applyEncryptionHealth(member *domain.MemberStatus) {
 	switch member.Agent.Encryption {
-	case "Unknown", encryption.StateLocked, encryption.StateKeyMismatch, encryption.StateKMSUnreachable, encryption.StateUnlocking:
+	case "Unknown", encryption.StateLocked, encryption.StateKeyMismatch, encryption.StateKMSUnreachable, encryption.StateKMSKeyNotFound, encryption.StateUnlocking:
 		member.Health = false
 	}
 }
@@ -84,6 +84,7 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 	locked := []string{}
 	dataMembers := 0
 	kmsReachable := true
+	keyNotFound := false
 	unknown := false
 	unavailable := false
 	for i := range status.Members {
@@ -95,6 +96,9 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 		applyEncryptionHealth(member)
 		if member.Agent.Encryption == encryption.StateKMSUnreachable {
 			kmsReachable = false
+		}
+		if member.Agent.Encryption == encryption.StateKMSKeyNotFound {
+			keyNotFound = true
 		}
 		// Auxiliary agents do not receive encryption configuration and thus do
 		// not participate in the data-member lock count.
@@ -109,7 +113,7 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 			unknown = true
 		}
 		switch member.Agent.Encryption {
-		case encryption.StateLocked, encryption.StateKeyMismatch:
+		case encryption.StateLocked, encryption.StateKeyMismatch, encryption.StateKMSKeyNotFound:
 			locked = append(locked, member.Name)
 		}
 	}
@@ -143,6 +147,21 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 	}
 	if !kmsReachable {
 		kmsCondition.Status, kmsCondition.Reason, kmsCondition.Message = "False", "KMSUnreachable", "A member cannot reach the KMS"
+	}
+	if keyNotFound {
+		names := []string{}
+		for _, key := range status.Encryption.Keys {
+			if key.KMSKey.Name != "" {
+				names = append(names, key.KMSKey.Name)
+			}
+		}
+		slices.Sort(names)
+		names = slices.Compact(names)
+		kmsCondition.Status, kmsCondition.Reason = "False", "KMSKeyNotFound"
+		kmsCondition.Message = "Configured KMS key not found"
+		if len(names) > 0 {
+			kmsCondition.Message += ": " + strings.Join(names, ", ")
+		}
 	}
 	for _, condition := range []domain.Condition{lockedCondition, kmsCondition} {
 		found := false

@@ -222,6 +222,8 @@ func TestGeneratedEnumIdentifiersRemainStable(t *testing.T) {
 	// Refer to the exported names in both generated packages so a schema change
 	// cannot silently rename existing constants through enum collision handling.
 	for _, pair := range [][2]string{
+		{string(api.AgentStatusEncryptionKMSKeyNotFound), "KMSKeyNotFound"},
+		{string(client.AgentStatusEncryptionKMSKeyNotFound), "KMSKeyNotFound"},
 		{string(api.Manual), "manual"},
 		{string(api.Schedule), "schedule"},
 		{string(api.BackupTriggerRestore), "restore"},
@@ -243,6 +245,19 @@ func TestGeneratedEnumIdentifiersRemainStable(t *testing.T) {
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("generated enum value = %q, want %q", pair[0], pair[1])
+		}
+	}
+}
+
+func TestAgentEncryptionMissingKeySchema(t *testing.T) {
+	doc, err := apispec.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := doc.Components.Schemas["AgentStatus"].Value
+	for _, state := range []string{"Locked", "KMSKeyNotFound", "Unlocked"} {
+		if err := schema.VisitJSON(map[string]any{"connected": true, "encryption": state}, openapi3.VisitAsResponse()); err != nil {
+			t.Fatalf("agent encryption %s: %v", state, err)
 		}
 	}
 }

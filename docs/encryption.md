@@ -246,10 +246,23 @@ Monitor cluster conditions **`Locked`** and **`KMSReachable`**, individual agent
 
 Alert on Locked members before a restart wave removes quorum. `EncryptionKeyReachableFromPlatform` is a persistent custody warning in automatic mode, not a KMS availability failure.
 
+A missing Transit key is distinct from a network or authorization failure.
+In **automatic mode**, members attempting to unlock report `KMSKeyNotFound`,
+count as Locked and cannot start their databases. `KMSReachable=False` with reason
+`KMSKeyNotFound` names the configured key from the recorded public key identity.
+In **manual mode**, agents waiting for a human remain `Locked`; their polling
+does not probe KMS health, so `KMSReachable` does not diagnose a failed human
+unlock. The unlock response is the diagnostic for that attempt.
+Unlock and restore return HTTP 424 with the existing `kms_error` code and a
+key-not-found message naming the configured Transit key. No credentials or raw
+KMS diagnostics are exposed. Already-unlocked members retain their in-memory
+keys; deleting a Transit key does not immediately stop a running database.
+
 | State/reason | Action |
 | --- | --- |
 | `Locked` | In manual mode submit a human unlock; check all data members, including new/replacement members. Do not restart healthy members to fix a Locked sibling. |
 | `KMSUnreachable` | Check member and control-plane DNS, HTTPS reachability, CA/name validation, credential expiry and Transit policy. A successful control-plane verify alone does not establish member reachability. |
+| `KMSKeyNotFound` | Ask the KMS custodian to recover the original configured Transit key, not create a different key with the same name. Without the original key, existing wrapped roots and backups cannot be recovered. |
 | `KeyMismatch` | Check the recorded key identity/KCV and restore provenance with your KMS custodian. Recover the original key/version or correct configuration; never bypass KCV checks or initialize over existing data. |
 | Delegation already redeemed or expired | Check KMS connectivity and clocks. Automatic mode obtains a fresh delegation; manual mode needs a fresh human unlock if its pending grant expired or the control plane restarted. Never reuse or log a wrapping token. |
 | `PatroniFatalException: Failed to bootstrap cluster` | Inspect the create/restore operation's latest redacted native diagnostic and member logs. A proven pgBackRest `[032]` configuration failure fails the operation; other failures remain visible while retrying and clear after recovery. Raw upstream diagnostics are not returned. |

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -73,6 +74,9 @@ func init() {
 		if string(credential) == "denied" {
 			return nil, kms.ErrDenied
 		}
+		if string(credential) == "missing-key-input" {
+			return nil, fmt.Errorf("sensitive-upstream: %w", &kms.KeyNotFoundError{Name: "test/key"})
+		}
 		var cfg struct {
 			Behavior string `json:"behavior"`
 		}
@@ -121,6 +125,7 @@ func TestKMSFailureResponse(t *testing.T) {
 	}{
 		{fmt.Errorf("sensitive-upstream: %w", kms.ErrUnreachable), 424, agentapi.EncryptionErrKMSUnreachable},
 		{fmt.Errorf("sensitive-upstream: %w", kms.ErrDenied), 424, agentapi.EncryptionErrKMSDenied},
+		{fmt.Errorf("sensitive-upstream: %w", kms.ErrKeyNotFound), 424, "kms_error"},
 		{kms.ErrKeyMismatch, 424, "kms_error"},
 		{errors.New("sensitive-upstream"), 424, "kms_error"},
 		{kms.ErrInvalidConfig, 400, "invalid_request"},
@@ -138,10 +143,27 @@ func TestKMSFailureResponse(t *testing.T) {
 			if w.Code != tc.status || body.Code != tc.code || w.Header().Get("Content-Type") != "application/json" {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 			}
+			if errors.Is(tc.err, kms.ErrKeyNotFound) && !strings.Contains(w.Body.String(), "key not found") {
+				t.Fatal("missing key diagnostic absent")
+			}
 			if strings.Contains(w.Body.String(), "sensitive-upstream") {
 				t.Fatal("raw KMS diagnostic escaped")
 			}
 		})
+	}
+}
+
+func TestKMSAgentMissingKeyResponse(t *testing.T) {
+	w := httptest.NewRecorder()
+	if err := kmsAgentFailure(fmt.Errorf("sensitive-upstream: %w", kms.ErrKeyNotFound)).write(w); err != nil {
+		t.Fatal(err)
+	}
+	var body api.Error
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusFailedDependency || body.Code != agentapi.EncryptionErrKMSKeyNotFound || strings.Contains(w.Body.String(), "sensitive-upstream") {
+		t.Fatalf("private missing key response: %s", w.Body.String())
 	}
 }
 
@@ -246,6 +268,18 @@ func TestEncryptionManualUnlockAndKV(t *testing.T) {
 	}
 	if w := internalEncryptionCall(s, "POST", agentapi.EncryptionUnlockPath, unlock, "encryptedm0-test"); w.Code != 423 {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	// A failed manual request diagnoses the key to the human; it does not
+	// turn the agents' credential-free waiting polls into KMS health probes.
+	missing := call(s, "POST", "/api/v1/clusters/encrypted/unlock", `{"credential":"missing-key-input"}`, token)
+	if missing.Code != http.StatusFailedDependency || !strings.Contains(missing.Body.String(), `"code":"kms_error"`) || !strings.Contains(missing.Body.String(), "key not found: test/key") || strings.Contains(missing.Body.String(), "sensitive-upstream") || strings.Contains(missing.Body.String(), "missing-key-input") {
+		t.Fatalf("manual missing key response: %d %s", missing.Code, missing.Body.String())
+	}
+	s.encryptionState.Lock()
+	s.polls = map[string]time.Time{}
+	s.encryptionState.Unlock()
+	if w := internalEncryptionCall(s, "POST", agentapi.EncryptionUnlockPath, unlock, "encryptedm0-test"); w.Code != http.StatusLocked {
+		t.Fatalf("manual failed unlock must keep waiting for a human: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(s, "POST", "/api/v1/clusters/encrypted/unlock", `{"credential":"one-time-input","ttlSeconds":600}`, token); w.Code != 200 || strings.Contains(w.Body.String(), "handle") {
 		t.Fatal(w.Code, w.Body.String())

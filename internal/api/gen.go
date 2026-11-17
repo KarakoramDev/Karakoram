@@ -27,6 +27,7 @@ const (
 
 // Defines values for AgentStatusEncryption.
 const (
+	AgentStatusEncryptionKMSKeyNotFound AgentStatusEncryption = "KMSKeyNotFound"
 	AgentStatusEncryptionKMSUnreachable AgentStatusEncryption = "KMSUnreachable"
 	AgentStatusEncryptionKeyMismatch    AgentStatusEncryption = "KeyMismatch"
 	AgentStatusEncryptionLocked         AgentStatusEncryption = "Locked"

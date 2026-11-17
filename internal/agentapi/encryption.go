@@ -28,6 +28,8 @@ const (
 	EncryptionErrKMSUnreachable = "kms_unreachable"
 	// EncryptionErrKMSDenied: the KMS rejected the stored or supplied credential (HTTP 424).
 	EncryptionErrKMSDenied = "kms_denied"
+	// EncryptionErrKMSKeyNotFound identifies an absent Transit key (private HTTP 424).
+	EncryptionErrKMSKeyNotFound = "kms_key_not_found"
 	// EncryptionErrConflict: KV version or check-and-set conflict (HTTP 409).
 	EncryptionErrConflict = "conflict"
 	// EncryptionErrNotEncrypted: the member's cluster is not encrypted (HTTP 404).

@@ -191,6 +191,79 @@ path "transit/keys/cluster" { capabilities = ["read"] }`
 					t.Log("AEAD binding, identity, escrow, rotation and single-use delegation passed")
 				})
 			}
+			store, err := open(ctx, public, narrow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			plain, aad := []byte("restored-key-retry"), []byte("restored-key-binding")
+			wrapped, err := store.Wrap(ctx, plain, aad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setup("transit/keys/cluster/config", map[string]bool{"deletion_allowed": true, "allow_plaintext_backup": true, "exportable": true})
+			backupRequest, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr+"/v1/transit/backup/cluster", nil)
+			if err != nil {
+				t.Fatal("build key backup request failed")
+			}
+			backupRequest.Header.Set("X-Vault-Token", "integration-root")
+			backupResponse, err := admin.client.Do(backupRequest)
+			if err != nil {
+				t.Fatal("key backup request failed")
+			}
+			var backup struct {
+				Data struct {
+					Backup string `json:"backup"`
+				} `json:"data"`
+			}
+			err = json.NewDecoder(backupResponse.Body).Decode(&backup)
+			backupResponse.Body.Close()
+			if err != nil || backupResponse.StatusCode != http.StatusOK || backup.Data.Backup == "" {
+				t.Fatalf("key backup failed: HTTP %d, invalid response: %t", backupResponse.StatusCode, err != nil)
+			}
+			if _, _, err := admin.request(ctx, "DELETE", "transit/keys/cluster", "integration-root", nil, 0, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, probe := range []struct {
+				method, path string
+				body         any
+				status       int
+			}{
+				{"GET", "transit/keys/cluster", nil, http.StatusNotFound},
+				{"POST", "transit/decrypt/cluster", map[string]string{"ciphertext": "vault:v1:AAAA"}, http.StatusBadRequest},
+				{"POST", "transit/rewrap/cluster", map[string]string{"ciphertext": "vault:v1:AAAA"}, http.StatusBadRequest},
+			} {
+				_, status, err := admin.request(ctx, probe.method, probe.path, string(narrow), probe.body, 0, false)
+				if status != probe.status || !errors.Is(err, kms.ErrKeyNotFound) {
+					t.Fatalf("deleted Transit key %s: HTTP %d, %v", probe.path, status, err)
+				}
+				t.Logf("deleted Transit key %s: HTTP %d, classified key not found", probe.path, status)
+			}
+			if _, err := store.Unwrap(ctx, wrapped, aad); !errors.Is(err, kms.ErrKeyNotFound) {
+				t.Fatalf("deleted original key decryption: %v", err)
+			}
+			// An absent mount is not proof that the configured key was deleted.
+			missingMount, err := newStore(public)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer missingMount.Close()
+			missingMount.cfg.TransitMount = "disabled"
+			_, status, err := missingMount.request(ctx, "GET", missingMount.path("keys"), "integration-root", nil, 0, false)
+			if status != http.StatusNotFound || !errors.Is(err, kms.ErrInvalidConfig) {
+				t.Fatalf("absent Transit mount: HTTP %d, %v", status, err)
+			}
+			setup("transit/restore/cluster", map[string]string{"backup": backup.Data.Backup})
+			backup.Data.Backup = ""
+			if _, err := store.Identity(ctx); err != nil {
+				t.Fatalf("restored key identity retry: %v", err)
+			}
+			recovered, err := store.Unwrap(ctx, wrapped, aad)
+			if err != nil || string(recovered) != string(plain) {
+				t.Fatalf("restored original key decryption retry: %v", err)
+			}
+			clear(recovered)
+			t.Log("restored original Transit key: identity and decryption retry passed")
 		})
 	}
 }

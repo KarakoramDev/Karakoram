@@ -66,6 +66,43 @@ func TestObserveEncryptionStates(t *testing.T) {
 	}
 }
 
+func TestObserveEncryptionMissingKMSKey(t *testing.T) {
+	at := time.Unix(100, 0)
+	c := &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: "automatic", KMS: "vault", UID: "own"}}}
+	keys := []domain.KeyringEntry{{ID: "root", ClusterUID: "own", Key: domain.KMSKeyIdentity{Name: "transit/cluster"}}}
+	status := domain.ClusterStatus{Phase: domain.PhaseReady, Members: []domain.MemberStatus{{Name: "data", Health: true, Agent: domain.AgentStatus{Encryption: encryption.StateKMSKeyNotFound}}}}
+	ObserveEncryption(&status, c, keys, at)
+	if status.Encryption.State != encryption.StateLocked || len(status.Encryption.LockedMembers) != 1 || status.Members[0].Health || status.Phase != domain.PhaseDegraded {
+		t.Fatalf("missing key health: %+v", status)
+	}
+	for _, kind := range []string{encryption.ConditionLocked, encryption.ConditionKMSReachable} {
+		found := false
+		for _, condition := range status.Conditions {
+			if condition.Type != kind {
+				continue
+			}
+			found = true
+			if kind == encryption.ConditionLocked && condition.Status != "True" {
+				t.Fatal(condition)
+			}
+			if kind == encryption.ConditionKMSReachable && (condition.Status != "False" || condition.Reason != "KMSKeyNotFound" || !strings.Contains(condition.Message, "transit/cluster")) {
+				t.Fatal(condition)
+			}
+		}
+		if !found {
+			t.Fatalf("missing condition %s", kind)
+		}
+	}
+	c.Status = status
+	status.Members[0].Agent.Encryption = encryption.StateUnlocked
+	ObserveEncryption(&status, c, keys, at.Add(time.Minute))
+	for _, condition := range status.Conditions {
+		if condition.Type == encryption.ConditionKMSReachable && (condition.Status != "True" || condition.Reason != "Reachable") {
+			t.Fatal(condition)
+		}
+	}
+}
+
 func TestObserveEncryptionInventoryTransitions(t *testing.T) {
 	at := time.Unix(100, 0)
 	rotation := &domain.KeyRotation{OperationID: "rotation"}

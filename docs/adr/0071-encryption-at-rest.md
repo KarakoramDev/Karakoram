@@ -59,6 +59,20 @@ A KMS plugin is one Go package under `internal/kms/<name>` registered in `intern
 
 The agent refuses to start database processes of an encrypted cluster until it holds the CRK and the broker is serving. It reports `encryption.state` (`Locked`, `Unlocking`, `Unlocked`, `KMSUnreachable`, `KeyMismatch`) in `/v1/status`; providers project cluster conditions `Locked` and `KMSReachable` and the cluster status `encryption` block (mode, KMS, key identity, KCV, locked members, last rotation). Readiness of a Locked member is not reported healthy, so rolling operations (upgrades, resource changes, replacements) wait at that member instead of continuing; in manual mode they need a human unlock per member whose agent/container restarted. New members — replacements, scale-out, Galera SST/IST joiners, MySQL clone recipients, PostgreSQL replicas — are unlocked before their first engine start, so they can read the donor's keys.
 
+In automatic mode, a missing configured Transit key is reported separately as
+member state `KMSKeyNotFound`, counted as Locked, and projected as
+`KMSReachable=False/KMSKeyNotFound` with the recorded public key name. Here
+reachability means the configured key is usable, not merely that the HTTP
+endpoint responds. This reuses the existing KMS condition rather than adding
+an overlapping availability condition. Manual-mode polling remains `Locked`
+while awaiting a human; a failed human unlock diagnoses only that attempt and
+does not persist a KMS health result. This avoids retaining an observation that
+cannot be rechecked without another human-supplied credential. Public
+unlock/restore errors keep HTTP 424 and `kms_error`, naming the configured
+missing Transit key; the private agent protocol carries the distinct
+classification in automatic mode. Raw KMS diagnostics and credentials are never
+surfaced.
+
 ### Engine configuration
 
 - **PostgreSQL** (agent renderer): `shared_preload_libraries` includes `pg_tde` (after `citus` for Citus), `pg_tde.cipher=aes_256`, `pg_tde.wal_encrypt=on`, `pg_tde.enforce_encryption=on`, `default_table_access_method=tde_heap`; first initialization runs a private, socket-only postmaster that creates the extension in `template0`, `template1` and `postgres`, a global `vault-v2` key provider pointing at the broker (certificate and token paths relative to the data directory, so copies on other members resolve their own files), and server and default principal keys; the first client-reachable start already encrypts WAL. Patroni uses `pg_tde_basebackup --wal-method=fetch` (after preseeding the primary's encrypted `pg_tde` key metadata, under a lock that also serializes principal-key rotation and a temporary physical replication slot retaining the original encrypted WAL until session exit) and `pg_tde_rewind`; `archive_command`/`restore_command` wrap pgBackRest in `pg_tde_archive_decrypt`/`pg_tde_restore_encrypt` (decrypted segments exist only in `/dev/shm`). pgBackRest repositories use `repo1-cipher-type=aes-256-cbc` with the derived passphrase, `checksum-page=n` (encrypted pages carry checksums of their plaintext), and pgBackRest 2.60.0 for encrypted clusters (2.59.1 has the weak-subkey defect).

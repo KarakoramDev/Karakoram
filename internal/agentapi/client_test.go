@@ -23,7 +23,7 @@ import (
 )
 
 func TestEncryptionFailedDependencyCodes(t *testing.T) {
-	for _, code := range []string{EncryptionErrKMSUnreachable, EncryptionErrKMSDenied, "kms_error", "sensitive-upstream", ""} {
+	for _, code := range []string{EncryptionErrKMSUnreachable, EncryptionErrKMSDenied, EncryptionErrKMSKeyNotFound, "kms_error", "sensitive-upstream", ""} {
 		t.Run(code, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusFailedDependency)
