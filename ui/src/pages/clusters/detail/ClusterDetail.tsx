@@ -188,8 +188,8 @@ export function ClusterDetailLayout() {
         }
       />
       {q.isError ? <Callout tone="warn" title="Cached status — latest refresh failed"><ErrorBlock error={q.error} retry={() => q.refetch()} /></Callout> : null}
-      <EncryptionBanners key={`${namespace}/${name}`} context={{ cluster, provider, namespace, name, base, can }} />
-      <AgentRollout key={`${namespace}/${name}`} context={{ cluster, provider, namespace, name, base, can }} />
+      <EncryptionBanners key={`encryption:${namespace}/${name}`} context={{ cluster, provider, namespace, name, base, can }} />
+      <AgentRollout key={`agents:${namespace}/${name}`} context={{ cluster, provider, namespace, name, base, can }} />
       {cluster.status.phase === 'Error' || cluster.status.phase === 'Degraded' ? (
         <Callout tone={cluster.status.phase === 'Error' ? 'danger' : 'warn'} title={cluster.status.phase}>
           {cluster.status.message ?? cluster.status.conditions.find((c) => c.status !== 'True')?.message ?? 'See conditions on the overview tab.'}
