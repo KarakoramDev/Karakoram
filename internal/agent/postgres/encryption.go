@@ -324,6 +324,16 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 	if tool != "pg_tde_basebackup" {
 		return script + "exec " + binary + " \"$@\"\n"
 	}
+	metadataOptions := " dbname=postgres replication=false"
+	if s.ServerCert != nil {
+		// Preserve the same member identity as Patroni's replication session.
+		value := func(v string) string {
+			return "'" + strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), "'", `\'`) + "'"
+		}
+		metadataOptions += " sslcert=" + value(filepath.Join(p.root, "server.pem")) +
+			" sslkey=" + value(filepath.Join(p.root, "server.key")) +
+			" sslrootcert=" + value(filepath.Join(p.root, "ca.pem"))
+	}
 	// The session owns a temporary physical slot as well as the rotation lock:
 	// fetched WAL must survive checkpoints throughout even a slow base backup.
 	// Session exit drops the slot on success, failure and process-group teardown.
@@ -348,7 +358,7 @@ func encryptionToolScript(s pgspec.Spec, p paths, tool string) string {
 		"work=$(mktemp -d)\nsession=''\n" +
 		"trap 'if [ -n \"$session\" ]; then kill \"$session\" 2>/dev/null || :; wait \"$session\" 2>/dev/null || :; fi; rm -rf -- \"$work\"' EXIT HUP INT TERM\n" +
 		"mkfifo \"$work/in\"\n" +
-		shellQuote(filepath.Join(s.BinDir, "psql")) + " -XqAt -F '|' -v ON_ERROR_STOP=1 --dbname=\"$dsn dbname=postgres replication=false\" < \"$work/in\" > /dev/null 2>\"$work/metadata.log\" &\n" +
+		shellQuote(filepath.Join(s.BinDir, "psql")) + " -XqAt -F '|' -v ON_ERROR_STOP=1 --dbname=\"$dsn\"" + shellQuote(metadataOptions) + " < \"$work/in\" > /dev/null 2>\"$work/metadata.log\" &\n" +
 		"session=$!\nexec 3>\"$work/in\"\n" +
 		"printf '%s\\n' " + shellQuote(fmt.Sprintf("SELECT pg_catalog.pg_advisory_lock_shared(%d);", encryptionBackupLock)) + " " +
 		shellQuote("SELECT pg_catalog.pg_create_physical_replication_slot('kk_seed_' || pg_catalog.pg_backend_pid()::text, true, true);") + " \"\\\\o $work/files\" " +

@@ -114,14 +114,14 @@ func nativeRestoreSeed(t *testing.T, ctx context.Context, dir string, s pgspec.S
 			t.Fatal(err)
 		}
 	}
-	// Restore admission is fenced both during bootstrap and after its descriptor
-	// is cleared. The metadata and replication rules must survive both phases.
+	// Exercise seeding while the restore descriptor keeps clients fenced.
+	// Unit tests separately cover the descriptor-cleared recovery hold.
 	s.Postgres.RecoveryClientsHeld = true
 	fixed := strings.Join(hba(s), "\n") + "\n"
 	if strings.Contains(fixed, " all all 127.0.0.1/32 ") {
 		t.Fatal("restore client fence is open")
 	}
-	metadata := "hostssl postgres " + s.Replication.Username + " 127.0.0.1/32 scram-sha-256"
+	metadata := "hostssl postgres " + s.Replication.Username + " 127.0.0.1/32 scram-sha-256 clientcert=verify-ca"
 	old := strings.ReplaceAll(fixed, metadata, "hostssl postgres "+s.Replication.Username+" replica.invalid scram-sha-256")
 	if old == fixed {
 		t.Fatal("rendered metadata CIDR rule missing")
@@ -136,7 +136,7 @@ func nativeRestoreSeed(t *testing.T, ctx context.Context, dir string, s pgspec.S
 	rs.Encryption = &tde
 	tde.CAFile, tde.TokenFile = filepath.Join(rp.root, "broker-ca.pem"), filepath.Join(rp.root, "broker-access")
 	materialize(rs, rp)
-	dsn := "host=primary.invalid hostaddr=127.0.0.1 port=" + s.Postgres.Parameters["port"] + " sslmode=require user=" + s.Replication.Username + " password=" + s.Replication.Password
+	dsn := "host=localhost hostaddr=127.0.0.1 port=" + s.Postgres.Parameters["port"] + " sslmode=verify-full sslrootcert=" + filepath.Join(p.root, "ca.pem") + " user=" + s.Replication.Username + " password=" + s.Replication.Password
 	seed := func() ([]byte, error) {
 		return command(rs, rp, filepath.Join(rp.root, "pg_tde_basebackup"), "--pgdata="+rp.pgdata, "-X", "stream", "--checkpoint=fast", "-R", "--dbname="+dsn).CombinedOutput()
 	}
@@ -166,6 +166,11 @@ func nativeRestoreSeed(t *testing.T, ctx context.Context, dir string, s pgspec.S
 	}
 	t.Logf("new restore-fenced pg_hba:\n%s", fixed)
 	reload(fixed)
+	out, err = command(rs, rp, filepath.Join(rs.BinDir, "psql"), "-X", "--dbname="+dsn+" dbname=postgres replication=false sslcert='' sslkey=''", "-c", "SELECT 1").CombinedOutput()
+	if err == nil || !strings.Contains(strings.ToLower(string(out)), "client certificate") {
+		t.Fatalf("fenced metadata admission did not reject a password-only client: %v\n%s", err, out)
+	}
+	t.Log("PASS: fenced metadata admission rejects a password-only client without a member certificate")
 	out, err = seed()
 	if err != nil {
 		t.Fatalf("CIDR-fenced native seed: %v\n%s", err, out)

@@ -37,7 +37,7 @@ func TestReplicaSeedFailureSurfacesStatusAndOperationWait(t *testing.T) {
 		}
 		for _, condition := range status.Conditions {
 			if condition.Type == "NativeBootstrap/"+m.Name {
-				foundCondition = strings.Contains(condition.Message, "no pg_hba.conf entry") && !strings.Contains(condition.Message, "private")
+				foundCondition = condition.Reason == "NativeBootstrapRetry" && strings.Contains(condition.Message, "no pg_hba.conf entry") && !strings.Contains(condition.Message, "private")
 			}
 		}
 		if !foundMember || !foundCondition {

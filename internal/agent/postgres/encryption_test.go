@@ -210,35 +210,44 @@ func TestEncryptedAdditionalRepositories(t *testing.T) {
 }
 
 func TestEncryptedRecoveryHBA(t *testing.T) {
-	for _, fenced := range []bool{false, true} {
-		for _, restore := range []bool{false, true} {
-			s := encryptedSpec()
-			s.Topology = pgspec.TopologyHA
-			s.Peers = []pgspec.Peer{{Name: "member", Host: "member.invalid"}}
-			s.Postgres.ClientCIDRs = []string{"127.0.0.1/32", "::1/128"}
-			s.Postgres.RecoveryClientsHeld = fenced
-			s.Bootstrap = nil
-			if restore {
-				s.Bootstrap = &pgspec.Bootstrap{Method: "restore"}
-			}
-			rules := strings.Join(hba(s), "\n")
-			if strings.Contains(rules, "member.invalid") {
-				t.Fatal("metadata session still relies on reverse DNS")
-			}
-			for _, cidr := range s.Postgres.ClientCIDRs {
-				want := "hostssl postgres " + s.Replication.Username + " " + cidr + " scram-sha-256"
-				replication := "hostssl replication " + s.Replication.Username + " " + cidr + " scram-sha-256"
-				if !strings.Contains(rules, want) || !strings.Contains(rules, replication) {
-					t.Fatalf("metadata/replication admission differs: %s", rules)
+	for _, clientCIDRs := range [][]string{nil, {"127.0.0.1/32", "::1/128"}} {
+		for _, fenced := range []bool{false, true} {
+			for _, restore := range []bool{false, true} {
+				s := encryptedSpec()
+				s.Topology = pgspec.TopologyHA
+				s.Peers = []pgspec.Peer{{Name: "member", Host: "member.invalid"}}
+				s.Postgres.ClientCIDRs = clientCIDRs
+				s.Postgres.RecoveryClientsHeld = fenced
+				s.Bootstrap = nil
+				if restore {
+					s.Bootstrap = &pgspec.Bootstrap{Method: "restore"}
 				}
-				client := strings.Contains(rules, " all all "+cidr+" ")
-				if client != (!fenced && !restore) {
-					t.Fatalf("unexpected client admission fenced=%v restore=%v: %s", fenced, restore, rules)
+				rules := strings.Join(hba(s), "\n")
+				if strings.Contains(rules, "member.invalid") {
+					t.Fatal("metadata session still relies on reverse DNS")
 				}
-			}
-			s.Encryption = nil
-			if strings.Contains(strings.Join(hba(s), "\n"), "hostssl postgres "+s.Replication.Username) {
-				t.Fatal("unencrypted HBA changed")
+				cidrs := clientCIDRs
+				if len(cidrs) == 0 {
+					cidrs = []string{"0.0.0.0/0", "::/0"}
+				}
+				for _, cidr := range cidrs {
+					want := "hostssl postgres " + s.Replication.Username + " " + cidr + " scram-sha-256 clientcert=verify-ca"
+					replication := "hostssl replication " + s.Replication.Username + " " + cidr + " scram-sha-256"
+					if strings.Contains(rules, want) != (fenced || restore) || !strings.Contains(rules, replication) {
+						t.Fatalf("unexpected metadata/replication admission fenced=%v restore=%v: %s", fenced, restore, rules)
+					}
+					client := strings.Contains(rules, " all all "+cidr+" ")
+					if client != (!fenced && !restore) {
+						t.Fatalf("unexpected client admission fenced=%v restore=%v: %s", fenced, restore, rules)
+					}
+				}
+				if !fenced && !restore && strings.Contains(rules, "hostssl postgres "+s.Replication.Username) {
+					t.Fatal("unfenced metadata admission must use the existing client rules")
+				}
+				s.Encryption = nil
+				if strings.Contains(strings.Join(hba(s), "\n"), "hostssl postgres "+s.Replication.Username) {
+					t.Fatal("unencrypted HBA changed")
+				}
 			}
 		}
 	}

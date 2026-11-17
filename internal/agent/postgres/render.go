@@ -164,19 +164,19 @@ func hba(s pgspec.Spec) []string {
 	if s.Postgres.RequireTLS {
 		kind = "hostssl"
 	}
+	clientsHeld := s.Postgres.RecoveryClientsHeld || s.Bootstrap != nil && s.Bootstrap.Method == "restore"
 	for _, c := range cidrs {
 		if s.Topology == pgspec.TopologyHA || s.ServerCert != nil {
 			lines = append(lines, "hostssl replication "+s.Replication.Username+" "+c+" scram-sha-256")
-			if s.Encryption != nil {
-				// The seed's metadata session is ordinary SQL, not replication.
-				// Use the replication address admission even while clients are fenced;
-				// peer hostnames would require working reverse DNS.
-				lines = append(lines, "hostssl postgres "+s.Replication.Username+" "+c+" scram-sha-256")
+			if s.Encryption != nil && clientsHeld {
+				// The fenced seed needs ordinary SQL as well as replication.
+				// Require a member certificate, without reverse-DNS admission.
+				lines = append(lines, "hostssl postgres "+s.Replication.Username+" "+c+" scram-sha-256 clientcert=verify-ca")
 			}
 		}
 		// Keep remote clients fenced while source storage/system credentials
 		// are present. Local management and replica rebuilds must still work.
-		if !s.Postgres.RecoveryClientsHeld && (s.Bootstrap == nil || s.Bootstrap.Method != "restore") {
+		if !clientsHeld {
 			lines = append(lines, kind+" all all "+c+" scram-sha-256")
 		}
 	}

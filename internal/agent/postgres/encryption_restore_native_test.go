@@ -142,7 +142,7 @@ func testNativeEncryptedRestore(t *testing.T, ha bool) {
 			t.Fatal(err)
 		}
 		cmd := exec.CommandContext(ctx, binary, args...)
-		cmd.Env = append(os.Environ(), "PGPASSFILE="+filepath.Join(p.root, "backup.pgpass"))
+		cmd.Env = append(os.Environ(), "HOME="+dir, "PGPASSFILE="+filepath.Join(p.root, "backup.pgpass"))
 		cmd.Env = append(cmd.Env, env...)
 		if ha {
 			cmd.Env = append(cmd.Env, "PGPORT="+s.Postgres.Parameters["port"])
@@ -259,10 +259,10 @@ func testNativeEncryptedRestore(t *testing.T, ha bool) {
 		{name: "time", targetTime: target.UTC().Format(time.RFC3339Nano), want: 2},
 		{name: "name", targetName: "native_boundary", want: 2},
 	} {
-		t.Log("restore target:", tc.name)
 		if ha && tc.name != "immediate" {
 			continue
 		}
+		t.Log("restore target:", tc.name)
 		rp := dataPaths(filepath.Join(dir, tc.name))
 		rs := makeSpec(rp, "own", "/target-"+tc.name)
 		rs.Bootstrap = &pgspec.Bootstrap{Method: "restore", Generation: 7, Restore: &pgspec.Restore{Source: s.Backup.Repository, TargetTime: tc.targetTime, TargetName: tc.targetName}}

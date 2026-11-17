@@ -450,7 +450,11 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 			if detail := nativeBootstrapWait(m.Name, observation.status); observation.err == nil && detail != "" {
 				member.Health = false
 				member.Agent.Message = strings.TrimSpace(member.Agent.Message + " " + detail)
-				processConditions = append(processConditions, domain.Condition{Type: "NativeBootstrap/" + m.Name, Status: "False", Reason: "NativeBootstrapFailed", Message: detail, LastTransitionTime: now(rc)})
+				reason := "NativeBootstrapRetry"
+				if observation.status.BootstrapFailed {
+					reason = "NativeBootstrapFailed"
+				}
+				processConditions = append(processConditions, domain.Condition{Type: "NativeBootstrap/" + m.Name, Status: "False", Reason: reason, Message: detail, LastTransitionTime: now(rc)})
 			}
 		}
 		for _, diagnostic := range proxyProcesses {
