@@ -156,7 +156,7 @@ func providerBudgetRuntime(t *testing.T, b *Backend, name, volume string, count 
 	if volume != "" {
 		importFake(t, b, volumeSpec(volume))
 	}
-	importFake(t, b, spec)
+	imported := importFake(t, b, spec)
 	d := testDeployment(t, volume)
 	if proxy {
 		d.Runtime.Env = map[string]string{"KARAKORAM_PROXY_SERVING_PROBE": "1"}
@@ -166,7 +166,7 @@ func providerBudgetRuntime(t *testing.T, b *Backend, name, volume string, count 
 		t.Fatal(err)
 	}
 	awaitFake(t, b, op)
-	return name
+	return imported.Services[name]
 }
 func providerBudgetServer(t *testing.T, rc *engine.Context, handler http.HandlerFunc) {
 	t.Helper()
@@ -174,4 +174,15 @@ func providerBudgetServer(t *testing.T, rc *engine.Context, handler http.Handler
 	t.Cleanup(s.Close)
 	rc.Agents = &providerBudgetAgents{backend: rc.Backend.(*Backend), endpoint: s.URL, ca: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})}
 	t.Cleanup(rc.Agents.(*providerBudgetAgents).closeClients)
+}
+
+func TestBudgetRuntimeUsesImportedServiceIdentity(t *testing.T) {
+	f := newFakeNomad(t)
+	b := fakeBackend(t, f, nil)
+	name := "identity-budget"
+	id := providerBudgetRuntime(t, b, name, "", 1, true)
+	service, err := b.GetService(t.Context(), name)
+	if err != nil || service == nil || id == "" || id == name || service.ID != id {
+		t.Fatalf("fixture did not preserve imported runtime identity: id=%q service=%+v err=%v", id, service, err)
+	}
 }
