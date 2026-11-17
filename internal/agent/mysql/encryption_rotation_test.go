@@ -133,6 +133,20 @@ func TestRotationDesignatedPrimaryChanged(t *testing.T) {
 	}
 }
 
+func TestRotationRejectsChangedServerIdentity(t *testing.T) {
+	s := coreTestSpec()
+	s.GroupReplication = &myspec.GroupReplication{}
+	c := &rotationConnector{groupTestConnector: groupTestConnector{t: t, queries: []groupQuery{
+		{contains: "@@server_uuid", values: []driver.Value{"replacement-server"}},
+	}}}
+	db := sql.OpenDB(c)
+	defer db.Close()
+	response, err := rotateEncryptionKeys(t.Context(), db, s, myspec.EncryptionRotationRequest{ExpectedServerUUID: "designated-server", RotateInnoDB: true})
+	if err == nil || !strings.Contains(err.Error(), "server identity changed") || response.InnoDBRotated || response.ServerUUID != "replacement-server" || len(c.statements) != 0 {
+		t.Fatalf("replacement identity accepted: response=%+v err=%v statements=%v", response, err, c.statements)
+	}
+}
+
 func TestRotationBarrierRejectsDelayedOrFailedApplier(t *testing.T) {
 	for _, failure := range []string{"delayed", "applier", "healthy"} {
 		t.Run(failure, func(t *testing.T) {
