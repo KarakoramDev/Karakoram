@@ -6,9 +6,11 @@ package postgres
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agent"
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
@@ -25,6 +27,56 @@ func singleReloadChanged(changed []string) bool {
 		}
 	}
 	return false
+}
+
+// errPatroniReloadDeferred marks a pull inside this member's own first
+// initialization, between initdb and post_bootstrap.
+var errPatroniReloadDeferred = errors.New("configuration reload deferred until Patroni starts post_bootstrap of this member's first initialization")
+
+// deferPatroniReload refuses, as retryable, to signal or patch Patroni while it
+// may be starting this member's first postmaster. On SIGHUP, Patroni's main
+// loop rewrites PGDATA/postgresql.conf in place (truncate, then write), also
+// while its bootstrap thread starts the first postmaster from that file after
+// initdb. A postmaster that reads the truncated file runs on built-in defaults
+// (socket directory, listen address), so Patroni cannot reach it, removes the
+// initialize key and abandons the data directory, and the initdb attempt
+// receipt refuses a second initialization.
+//
+// initializing reports that this apply rendered first-initialization
+// authorization for the pending initialization (revokeRecordedInitDB). Defer
+// while that initialization is pending and the DCS is still uninitialized: a
+// Patroni that restarted inside the window adopts the data directory instead
+// of running post_bootstrap and publishes the system identifier, so nothing is
+// starting any more and deferring would never end. Also defer when
+// post_bootstrap started during this apply: the retry revokes the authorization,
+// which rewrites the initdb guard, so it signals Patroni with every change
+// published meanwhile. A SIGHUP sent just before initdb starts can still be
+// handled by Patroni's next loop while it starts the first postmaster.
+func deferPatroniReload(ctx context.Context, s pgspec.Spec, p paths, initializing bool) error {
+	if s.Role != pgspec.RoleData || !usesPatroni(s) || s.Bootstrap == nil || s.Bootstrap.Method == "restore" {
+		return nil
+	}
+	deferred := &agent.RetryableApplyError{Err: errPatroniReloadDeferred, MaxDelay: time.Second}
+	if _, err := os.Stat(filepath.Join(p.pgdata, "PG_VERSION")); os.IsNotExist(err) {
+		// Nothing initialized, or Patroni moved a failed attempt away.
+		return nil
+	} else if err != nil {
+		return err
+	}
+	pending, err := patroniInitializationPending(p)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		if initializing {
+			return deferred
+		}
+		return nil
+	}
+	if uninitialized, err := dcsUninitialized(ctx, s); err != nil || uninitialized {
+		return deferred
+	}
+	return nil
 }
 
 // reloadPatroniConfig uses local process control before making verified HTTPS
@@ -109,6 +161,11 @@ func (e *Runner) applyCertificateReload(ctx context.Context, n *agent.Node, c ag
 	// Retry the signal even when files already match: a previous publication
 	// may have persisted its files before losing the reload response.
 	if states[process].PID != 0 {
+		if process == "patroni" {
+			if err := deferPatroniReload(ctx, s, p, false); err != nil {
+				return nil, err
+			}
+		}
 		if err := n.Signal(process, syscall.SIGHUP); err != nil {
 			return nil, err
 		}

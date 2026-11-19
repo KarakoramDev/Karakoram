@@ -36,9 +36,10 @@ func recordInitialization(p paths) error {
 
 // Patroni can restart using cached YAML without another Runner.Apply. Consume
 // authorization at its native initdb execution boundary, not at post_bootstrap.
-// Keep this attempt receipt separate from initialized.json: that completion
-// receipt removes the bootstrap stanza on later pulls, including while initdb
-// may still be running. A failed or interrupted attempt is never retried empty.
+// Keep this attempt receipt separate from initialized.json: bootstrap-roles.sh
+// publishes that completion receipt when Patroni starts post_bootstrap, and
+// later pulls then remove the bootstrap stanza. A failed or interrupted attempt
+// is never retried empty.
 func renderInitDBGuard(s pgspec.Spec, p paths) string {
 	header := "#!/bin/sh\nset -eu\numask 077\n"
 	refuse := "printf '%s\\n' " + shellQuote(missingDataMessage) + " >&2\nexit 1\n"
@@ -64,6 +65,57 @@ func renderInitDBGuard(s pgspec.Spec, p paths) string {
 		"if ! (set -C; printf 'true\\n' > " + attempt + "); then\n" + refuse + "fi\n" +
 		"sync " + attempt + "\nsync " + shellQuote(p.root) + "\n" +
 		finish
+}
+
+// patroniInitializationPending reports this member's own first initialization
+// between the guarded initdb and post_bootstrap. Patroni rereads the bootstrap
+// section from its reloaded configuration to start post_bootstrap, so existing
+// PG_VERSION is not completion evidence until bootstrap-roles.sh has published
+// initialized.json. The attempt receipt already refuses any second initdb.
+func patroniInitializationPending(p paths) (bool, error) {
+	recorded, err := initializationRecorded(p)
+	if err != nil || recorded {
+		return false, err
+	}
+	_, err = os.Stat(filepath.Join(p.root, "initdb-attempt.json"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// revokeRecordedInitDB renders a member with recorded initialization without
+// first-initialization authorization, which also drops Patroni's bootstrap
+// stanza. Patroni still reads that stanza to start a pending post_bootstrap, so
+// this member's own initialization is recorded only by post_bootstrap itself.
+// It reports whether it kept the authorization for that pending initialization.
+func revokeRecordedInitDB(s pgspec.Spec, renderSpec *pgspec.Spec, p paths) (bool, error) {
+	if s.Role != pgspec.RoleData || !usesPatroni(s) || s.Bootstrap == nil || s.Bootstrap.Method == "restore" {
+		return false, nil
+	}
+	initializing := false
+	if _, err := os.Stat(filepath.Join(p.pgdata, "PG_VERSION")); err == nil {
+		// PG_VERSION adopts cloned or retained data, but not this member's
+		// own initialization before Patroni has started post_bootstrap.
+		if initializing, err = patroniInitializationPending(p); err != nil {
+			return false, err
+		}
+		if !initializing {
+			if err = recordInitialization(p); err != nil {
+				return false, err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	recorded, err := initializationRecorded(p)
+	if err != nil || !recorded {
+		return initializing, err
+	}
+	bootstrap := *renderSpec.Bootstrap
+	bootstrap.AllowInitDB = false
+	renderSpec.Bootstrap = &bootstrap
+	return false, nil
 }
 
 func dataRecoveryRequired(s pgspec.Spec, p paths) bool {

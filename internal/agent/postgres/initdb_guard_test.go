@@ -3,15 +3,22 @@
 package postgres
 
 import (
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/KarakoramDev/Karakoram/internal/agent"
 	"github.com/KarakoramDev/Karakoram/internal/engine/postgres/pgspec"
 	"gopkg.in/yaml.v3"
 )
@@ -160,5 +167,138 @@ func TestHAInitDBGuardSerializesNativeAttempts(t *testing.T) {
 	calls, err := os.ReadFile(filepath.Join(p.root, "native-calls"))
 	if err != nil || string(calls) != "called\n" {
 		t.Fatalf("competing bootstrap attempts created multiple identities: %q, %v", calls, err)
+	}
+}
+
+// Patroni reads the bootstrap section again when it starts post_bootstrap. A
+// configuration pull between initdb and post_bootstrap must keep it, while the
+// consumed attempt still refuses a second initdb.
+func TestHAPullKeepsBootstrapUntilPostBootstrap(t *testing.T) {
+	pull := func(s pgspec.Spec, p paths) (map[string]any, string, bool) {
+		t.Helper()
+		renderSpec := s
+		initializing, err := revokeRecordedInitDB(s, &renderSpec, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := render(renderSpec, p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config map[string]any
+		guard := ""
+		for _, file := range files {
+			switch file.name {
+			case "patroni.yml":
+				if err = yaml.Unmarshal([]byte(file.content), &config); err != nil {
+					t.Fatal(err)
+				}
+			case "bootstrap-initdb.sh":
+				guard = file.content
+			}
+		}
+		return config, guard, initializing
+	}
+	s, p, wrapper := haInitDBFixture(t, false)
+	if output, err := exec.CommandContext(t.Context(), wrapper, "-D", p.pgdata).CombinedOutput(); err != nil {
+		t.Fatalf("first native initdb: %v\n%s", err, output)
+	}
+	config, guard, initializing := pull(s, p)
+	if bootstrap, _ := config["bootstrap"].(map[string]any); bootstrap["post_bootstrap"] == nil || !initializing {
+		t.Fatal("pull removed the bootstrap section before post_bootstrap started")
+	}
+	if _, err := os.Stat(filepath.Join(p.root, "initialized.json")); !os.IsNotExist(err) {
+		t.Fatal("PG_VERSION was recorded as completed initialization before post_bootstrap", err)
+	}
+	if !s.Bootstrap.AllowInitDB {
+		t.Fatal("pull mutated the accepted specification")
+	}
+	// Patroni rewrites postgresql.conf in place on SIGHUP while its bootstrap
+	// thread starts the first postmaster: this member is neither signaled nor
+	// patched until post_bootstrap has started. The DCS shows whether Patroni
+	// is still initializing (empty initialize key) or adopted the data
+	// directory after a restart (system identifier published).
+	dcs := s
+	dcs.CAPEM, dcs.ServerCert = testTLS(t)
+	pair, err := tls.X509KeyPair([]byte(dcs.ServerCert.CertPEM), []byte(dcs.ServerCert.KeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sysid atomic.Pointer[string]
+	sysid.Store(new(string))
+	etcd := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v3/kv/range" {
+			http.NotFound(w, r)
+			return
+		}
+		encode := base64.StdEncoding.EncodeToString
+		_ = json.NewEncoder(w).Encode(map[string]any{"kvs": []map[string]string{{"key": encode([]byte(dcsPrefix(dcs) + "initialize")), "value": encode([]byte(*sysid.Load()))}}})
+	}))
+	etcd.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	etcd.StartTLS()
+	t.Cleanup(etcd.Close)
+	dcs.Etcd = &pgspec.Etcd{Endpoints: []string{etcd.Listener.Addr().String()}}
+	deferred := func(name string, s pgspec.Spec, initializing, want bool) {
+		t.Helper()
+		err := deferPatroniReload(t.Context(), s, p, initializing)
+		var retry *agent.RetryableApplyError
+		got := errors.As(err, &retry) && errors.Is(err, errPatroniReloadDeferred) && retry.MaxDelay > 0
+		if got != want || !got && err != nil {
+			t.Fatalf("%s: deferred=%v, want %v (err=%v)", name, got, want, err)
+		}
+	}
+	deferred("inside the first initialization", dcs, initializing, true)
+	adopted := "7301234567890123456"
+	sysid.Store(&adopted)
+	deferred("Patroni adopted the data directory after a restart", dcs, initializing, false)
+	sysid.Store(new(string))
+	restore := dcs
+	restore.Bootstrap = &pgspec.Bootstrap{Method: "restore"}
+	deferred("custom restore bootstrap", restore, false, false)
+	// The retained section is inert: the published guard refuses a second initdb.
+	if err := os.WriteFile(wrapper, []byte(guard), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p.pgdata, p.pgdata+".failed"); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.CommandContext(t.Context(), wrapper, "-D", p.pgdata).CombinedOutput(); err == nil || !strings.Contains(string(output), missingDataMessage) {
+		t.Fatalf("retained bootstrap authorized a second initdb: %q, %v", output, err)
+	}
+	deferred("Patroni moved a failed attempt's data away", dcs, initializing, false)
+	if err := os.Rename(p.pgdata+".failed", p.pgdata); err != nil {
+		t.Fatal(err)
+	}
+	// post_bootstrap publishes the receipt before role SQL; later pulls revoke.
+	if err := os.WriteFile(filepath.Join(s.BinDir, "psql"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.CommandContext(t.Context(), filepath.Join(p.root, "bootstrap-roles.sh")).CombinedOutput(); err != nil {
+		t.Fatalf("post_bootstrap: %v\n%s", err, output)
+	}
+	// An apply that rendered the authorization before post_bootstrap started
+	// must not complete without the reload: its retry revokes and signals.
+	deferred("post_bootstrap started during the apply", dcs, true, true)
+	if config, guard2, initializing := pull(s, p); config["bootstrap"] != nil || initializing || guard2 == guard {
+		t.Fatal("completed post_bootstrap kept first-initialization authorization")
+	}
+	deferred("after post_bootstrap started", dcs, false, false)
+	// Cloned or retained data never ran this member's initdb: PG_VERSION is
+	// durable initialization evidence and revokes immediately, as before.
+	clone := dataPaths(t.TempDir())
+	if err := privateDir(clone.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateDir(clone.pgdata); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clone.pgdata, "PG_VERSION"), []byte("17\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if config, _, initializing = pull(s, clone); config["bootstrap"] != nil || initializing {
+		t.Fatal("cloned data kept first-initialization authorization")
+	}
+	if _, err := os.Stat(filepath.Join(clone.root, "initialized.json")); err != nil {
+		t.Fatal("cloned data has no durable initialization receipt", err)
 	}
 }

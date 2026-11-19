@@ -64,6 +64,34 @@ needs an unlocked live member; retained/retired sets cannot be deleted
 individually, though whole-repository deletion remains possible. See
 [encrypted backup deletion](encryption.md#delete-encrypted-postgresql-backups).
 
+### PostgreSQL HA first initialization
+
+Older agents could leave a new HA cluster stuck in `Creating` when a
+configuration pull reached the first member after `initdb` but before Patroni's
+`post_bootstrap`. The pull removed Patroni's `bootstrap` section and reloaded
+Patroni, which then logged `KeyError: 'bootstrap'` every cycle. Roles, the
+leader key and the cluster configuration were never published, so the other
+members waited for a leader. Encrypted creates hit this most often. Citus groups
+did not get stuck: Patroni keeps a minimal `bootstrap` section there, and the
+agent creates Karakoram's roles before the group reports ready.
+
+v0.5.0 agents keep the section until `post_bootstrap` starts. The `initdb`
+attempt receipt still refuses a second `initdb`. They also hold back Patroni's
+configuration reload on that member until `post_bootstrap` starts. Patroni
+rewrites `postgresql.conf` in place on every reload, and a reload while it was
+starting the first PostgreSQL server could start it on built-in defaults; Patroni
+then logged `removing initialize key after failed attempt to bootstrap the
+cluster` and the cluster also stayed `Creating`. A configuration change that
+reaches the first member just as Patroni starts its initialization can still
+cause this. Before Patroni publishes its cluster configuration, its HTTP 502
+for `/config` is treated as pending rather than as a failed configuration
+apply, and an HTTP 409 because another member's agent changed it first is
+retried. This mostly fixes the known issue
+[new PostgreSQL HA cluster stays `Creating`](limitations.md#postgres-ha-bootstrap-configuration-race).
+
+Upgrading does not repair a cluster that is already stuck: delete it and
+create it again.
+
 ## Upgrading to v0.4.11
 
 When upgrading from v0.4.9 or earlier, also follow

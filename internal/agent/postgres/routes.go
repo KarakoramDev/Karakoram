@@ -87,7 +87,7 @@ func internalRequest(ctx context.Context, s pgspec.Spec, host string, port int, 
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 			return errors.New(classifySwitchoverRejection(string(body)))
 		}
-		return fmt.Errorf("internal PostgreSQL service returned HTTP %d", resp.StatusCode)
+		return &internalStatusError{status: resp.StatusCode}
 	}
 	if output != nil {
 		if err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(output); err != nil {
@@ -95,6 +95,12 @@ func internalRequest(ctx context.Context, s pgspec.Spec, host string, port int, 
 		}
 	}
 	return nil
+}
+
+type internalStatusError struct{ status int }
+
+func (e *internalStatusError) Error() string {
+	return fmt.Sprintf("internal PostgreSQL service returned HTTP %d", e.status)
 }
 func patroniRequest(ctx context.Context, s pgspec.Spec, method, path string, input, output any) error {
 	return internalRequest(ctx, s, localHost(s), pgspec.PortPatroni, method, path, input, output, true)
@@ -119,6 +125,23 @@ func containsConfig(current, desired any) bool {
 func patchDynamic(ctx context.Context, s pgspec.Spec, p paths) error {
 	var current map[string]any
 	if err := patroniRequest(ctx, s, "GET", "/config", nil, &current); err != nil {
+		var status *internalStatusError
+		if errors.As(err, &status) && status.status == http.StatusBadGateway {
+			// Patroni answers 502 while DCS holds no cluster configuration. Before
+			// first initialization that is pending, not a failed apply: Patroni
+			// seeds it from bootstrap.dcs, and formation sends a new configuration
+			// revision which patches it.
+			uninitialized, probeErr := dcsUninitialized(ctx, s)
+			if probeErr != nil {
+				return err
+			}
+			if uninitialized {
+				return nil
+			}
+			// Initialized: Patroni's cached cluster view trails its own
+			// publication, or its leader is republishing a removed configuration.
+			return &agent.RetryableApplyError{Err: err}
+		}
 		return err
 	}
 	desired := dynamicConfig(s, p)
@@ -137,7 +160,49 @@ func patchDynamic(ctx context.Context, s pgspec.Spec, p paths) error {
 	if containsConfig(current, desired) {
 		return nil
 	}
-	return patroniRequest(ctx, s, "PATCH", "/config", desired, nil)
+	err := patroniRequest(ctx, s, "PATCH", "/config", desired, nil)
+	var status *internalStatusError
+	if errors.As(err, &status) && status.status == http.StatusConflict {
+		// Patroni compares and sets the DCS configuration version: another
+		// member's agent patched it first, typically with the same revision.
+		// The retry compares against the new version.
+		return &agent.RetryableApplyError{Err: err}
+	}
+	return err
+}
+
+// dcsUninitialized reports, from one linearizable DCS read, that this Patroni
+// scope has neither cluster configuration nor an initialized system identifier.
+func dcsUninitialized(ctx context.Context, s pgspec.Spec) (bool, error) {
+	prefix := dcsPrefix(s)
+	encode := base64.StdEncoding.EncodeToString
+	var out struct {
+		KVs []struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		} `json:"kvs"`
+	}
+	// The lexical key range [config, initialize] covers both keys at one revision.
+	if err := etcdRequest(ctx, s, "/v3/kv/range", map[string]string{"key": encode([]byte(prefix + "config")), "range_end": encode([]byte(prefix + "initialize\x00"))}, &out); err != nil {
+		return false, err
+	}
+	for _, kv := range out.KVs {
+		key, err := base64.StdEncoding.DecodeString(kv.Key)
+		if err != nil {
+			return false, err
+		}
+		switch string(key) {
+		case prefix + "config":
+			return false, nil
+		case prefix + "initialize":
+			// Patroni creates an empty key for the initialization race and stores
+			// the system identifier only when post_bootstrap succeeds.
+			if kv.Value != "" {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 func (e *Runner) status(ctx context.Context, s pgspec.Spec, p paths) pgspec.StatusResponse {
 	out := pgspec.StatusResponse{

@@ -456,23 +456,9 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 		return nil, err
 	}
 	renderSpec := e.retirementConfig(ctx, n, s, p)
-	if s.Role == pgspec.RoleData && usesPatroni(s) && s.Bootstrap != nil && s.Bootstrap.Method != "restore" {
-		if _, statErr := os.Stat(filepath.Join(p.pgdata, "PG_VERSION")); statErr == nil {
-			if err = recordInitialization(p); err != nil {
-				return nil, err
-			}
-		} else if !os.IsNotExist(statErr) {
-			return nil, statErr
-		}
-		recorded, receiptErr := initializationRecorded(p)
-		if receiptErr != nil {
-			return nil, receiptErr
-		}
-		if recorded {
-			bootstrap := *renderSpec.Bootstrap
-			bootstrap.AllowInitDB = false
-			renderSpec.Bootstrap = &bootstrap
-		}
+	initializing, err := revokeRecordedInitDB(s, &renderSpec, p)
+	if err != nil {
+		return nil, err
 	}
 	files, err := render(renderSpec, p, statements)
 	if err != nil {
@@ -642,6 +628,9 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 		// Patroni installs its signal handlers after startup. Only reload a process
 		// which was already running at the beginning of this configuration pull.
 		if states["patroni"].PID != 0 && wanted("patroni") {
+			if err = deferPatroniReload(ctx, s, p, initializing); err != nil {
+				return nil, err
+			}
 			if err = reloadPatroniConfig(changed, func() error {
 				return n.Signal("patroni", syscall.SIGHUP)
 			}, func() error {

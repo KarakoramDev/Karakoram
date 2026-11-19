@@ -7,19 +7,24 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/KarakoramDev/Karakoram/internal/agent"
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/engine/postgres/pgspec"
 	"gopkg.in/yaml.v3"
@@ -291,6 +296,45 @@ func TestDynamicConfigSubset(t *testing.T) {
 	}
 	if containsConfig(map[string]any{"x": 2}, map[string]any{"x": 1}) {
 		t.Fatal("changed config ignored")
+	}
+}
+
+// Every member's agent patches the same revision; one wins Patroni's
+// compare-and-set on the DCS configuration and the others retry, not fail.
+func TestPatchDynamicRetriesLostCompareAndSet(t *testing.T) {
+	s := testSpec()
+	s.Topology = pgspec.TopologyHA
+	s.CAPEM, s.ServerCert = testTLS(t)
+	s.Peers = []pgspec.Peer{{Name: s.Member, Host: "127.0.0.1"}}
+	pair, err := tls.X509KeyPair([]byte(s.ServerCert.CertPEM), []byte(s.ServerCert.KeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patches atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{"postgresql": map[string]any{"parameters": map[string]any{}}})
+		case r.Method == http.MethodPatch && r.URL.Path == "/config":
+			patches.Add(1)
+			w.WriteHeader(http.StatusConflict)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	_ = server.Listener.Close()
+	server.Listener, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", pgspec.PortPatroni))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	err = patchDynamic(t.Context(), s, dataPaths(t.TempDir()))
+	var retry *agent.RetryableApplyError
+	var status *internalStatusError
+	if patches.Load() != 1 || !errors.As(err, &retry) || !errors.As(err, &status) || status.status != http.StatusConflict {
+		t.Fatalf("lost compare-and-set: patches=%d err=%v", patches.Load(), err)
 	}
 }
 
