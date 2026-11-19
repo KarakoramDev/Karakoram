@@ -80,6 +80,23 @@ func refreshEncryption(status *domain.ClusterStatus, at time.Time) {
 	}
 }
 
+// encryptionMemberExcluded uses explicit lifecycle or confirmed runtime absence,
+// never failed connectivity: deployed members still owe an encryption report.
+func encryptionMemberExcluded(status *domain.ClusterStatus, member *domain.MemberStatus) bool {
+	if member.EncryptionExcluded {
+		return true
+	}
+	if member.State == "VOLUME_LOST" {
+		return true
+	}
+	for _, condition := range status.Conditions {
+		if condition.Type == "MemberRuntimeAbsent" && condition.Key == member.Name && condition.Status == "True" {
+			return true
+		}
+	}
+	return false
+}
+
 func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 	locked := []string{}
 	dataMembers := 0
@@ -89,17 +106,22 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 	unavailable := false
 	for i := range status.Members {
 		member := &status.Members[i]
-		if member.Agent.Encryption == "" && (member.Role == "data" || member.Role == "primary" || member.Role == "replica" || member.Role == "secondary" || member.Role == "configsvr") {
-			member.Agent.Encryption = "Unknown"
-			member.Health = false
-		}
-		applyEncryptionHealth(member)
+		// A member-reported KMS failure is real whatever its lifecycle;
+		// exclusion only skips readiness, lock and Unknown accounting.
 		if member.Agent.Encryption == encryption.StateKMSUnreachable {
 			kmsReachable = false
 		}
 		if member.Agent.Encryption == encryption.StateKMSKeyNotFound {
 			keyNotFound = true
 		}
+		if encryptionMemberExcluded(status, member) {
+			continue
+		}
+		if member.Agent.Encryption == "" && (member.Role == "data" || member.Role == "primary" || member.Role == "replica" || member.Role == "secondary" || member.Role == "configsvr") {
+			member.Agent.Encryption = "Unknown"
+			member.Health = false
+		}
+		applyEncryptionHealth(member)
 		// Auxiliary agents do not receive encryption configuration and thus do
 		// not participate in the data-member lock count.
 		if member.Agent.Encryption == "" {

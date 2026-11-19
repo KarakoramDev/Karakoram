@@ -135,6 +135,8 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 	for i, m := range s.Members {
 		o := observed[i]
 		member := domain.MemberStatus{Name: m.Name, Set: "mysql", Role: "unknown", State: "UNREACHABLE", Version: m.Version}
+		member.EncryptionExcluded = m.RuntimeRecovery.VolumeLost || m.Removing || m.Retirement != "" ||
+			(m.Stage == "planned" || m.Stage == "imported") && !m.RuntimeRecovery.Deployed && !m.RuntimeRecovery.Initialized
 		if m.Role == "data" {
 			version := m.Version
 			if o.err == nil && o.status.Version != "" {

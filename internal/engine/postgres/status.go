@@ -198,6 +198,8 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 	}
 	for i, m := range s.Members {
 		member := domain.MemberStatus{Name: m.Name, Set: "postgres", Role: "unknown", State: "starting", Version: m.Version}
+		member.EncryptionExcluded = m.RuntimeRecovery.VolumeLost || m.Removing || m.Retirement != "" ||
+			(m.Stage == "planned" || m.Stage == "imported") && !m.RuntimeRecovery.Deployed && !m.RuntimeRecovery.Initialized
 		if m.Role == "data" {
 			member.Version = ""
 		}

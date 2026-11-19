@@ -285,7 +285,10 @@ type MemberStatus struct {
 	RAMUsage         float64     `json:"ramUsage"`
 	DiskUsage        float64     `json:"diskUsage"`
 	Agent            AgentStatus `json:"agent"`
-	PlacementGroup   string      `json:"placementGroup,omitempty"`
+	// EncryptionExcluded marks lifecycle members that do not owe an agent
+	// encryption report yet, or no longer participate in database readiness.
+	EncryptionExcluded bool   `json:"encryptionExcluded,omitempty"`
+	PlacementGroup     string `json:"placementGroup,omitempty"`
 	// PublicHost is the member's public "host:port" when exposure is enabled.
 	PublicHost string `json:"publicHost,omitempty"`
 	// Resources are what the member's container currently has, as read by its

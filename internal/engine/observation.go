@@ -381,7 +381,7 @@ func ObserveStatus(ctx context.Context, p Provider, rc *Context) (status domain.
 						if member.Name == name {
 							found = true
 						}
-						if member.Name == name && (member.Agent.Encryption == "" || !member.Agent.Healthy) {
+						if member.Name == name && !encryptionMemberExcluded(&status, member) && (member.Agent.Encryption == "" || !member.Agent.Healthy) {
 							member.Agent.Encryption = "Unknown"
 							member.Agent.EncryptionSession = ""
 							member.Health = false

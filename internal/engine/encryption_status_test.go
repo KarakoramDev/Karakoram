@@ -5,8 +5,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,6 +273,180 @@ func TestMissingEncryptionReportFencesReady(t *testing.T) {
 			}
 			if readinessCondition(condition) && condition.Status == "True" {
 				t.Fatal("readiness contradicts encryption")
+			}
+		}
+	}
+}
+
+func TestObserveEncryptionExcludesAbsentMembers(t *testing.T) {
+	at := time.Unix(100, 0)
+	c := &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: "manual", KMS: "kms"}}}
+	for _, state := range []string{"VOLUME_LOST"} {
+		t.Run(state, func(t *testing.T) {
+			status := domain.ClusterStatus{
+				Phase: domain.PhaseReady,
+				Members: []domain.MemberStatus{
+					{Name: "p0", Role: "data", State: state, Health: true},
+					{Name: "p1", Role: "primary", Health: true, Agent: domain.AgentStatus{Healthy: true, Encryption: "Unlocked"}},
+					{Name: "p2", Role: "replica", Health: true, Agent: domain.AgentStatus{Healthy: true, Encryption: "Unlocked"}},
+					{Name: "p3", Role: "data", State: "starting", Health: true},
+				},
+				Conditions: []domain.Condition{{Type: "Ready", Status: "True"}, {Type: "Healthy", Status: "True"}},
+			}
+			if err := json.Unmarshal([]byte(`{"encryptionExcluded":true}`), &status.Members[3]); err != nil {
+				t.Fatal(err)
+			}
+			if state == "VOLUME_LOST" {
+				ApplyRuntimeRecoveryStatus(&status, "p0", "volume0", RuntimeRecovery{VolumeLost: true}, at)
+			}
+			beforeMembers := append([]domain.MemberStatus(nil), status.Members...)
+			beforeConditions := append([]domain.Condition(nil), status.Conditions...)
+			beforePhase, beforeMessage := status.Phase, status.Message
+			ObserveEncryption(&status, c, nil, at)
+			if status.Encryption.State != "Unlocked" || len(status.Encryption.LockedMembers) != 0 {
+				t.Fatalf("absent member obscured survivors: %+v", status.Encryption)
+			}
+			if !reflect.DeepEqual(status.Members, beforeMembers) || status.Phase != beforePhase || status.Message != beforeMessage {
+				t.Fatalf("changed lifecycle health/diagnostic: %+v", status)
+			}
+			for i, want := range beforeConditions {
+				if status.Conditions[i] != want {
+					t.Fatalf("changed lifecycle/readiness condition: %+v", status.Conditions[i])
+				}
+			}
+			for _, condition := range status.Conditions {
+				if condition.Type == encryption.ConditionLocked && condition.Status != "False" ||
+					condition.Type == encryption.ConditionKMSReachable && condition.Status != "True" {
+					t.Fatal(condition)
+				}
+			}
+		})
+	}
+}
+
+type encryptionLifecycleProvider struct {
+	observationProvider
+}
+
+func (encryptionLifecycleProvider) DataMembers(*domain.Cluster) []string {
+	return []string{"lost", "planned", "survivor"}
+}
+
+func TestObserveStatusExcludesEncryptionLifecycleMembers(t *testing.T) {
+	at := time.Now()
+	c := &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: "manual", KMS: "kms"}}}
+	p := encryptionLifecycleProvider{observationProvider{observe: func(context.Context, *Context) (domain.ClusterStatus, error) {
+		status := readyObservation(at)
+		// Decode engine-provided lifecycle metadata, also exercising persisted
+		// status projection without changing user-visible starting/unknown states.
+		if err := json.Unmarshal([]byte(`[{"name":"lost","role":"data","state":"VOLUME_LOST","health":true},{"name":"planned","role":"unknown","state":"starting","health":true,"encryptionExcluded":true},{"name":"survivor","role":"data","health":true,"agent":{"healthy":true,"encryption":"Unlocked"}}]`), &status.Members); err != nil {
+			t.Fatal(err)
+		}
+		status.Phase = domain.PhaseDegraded
+		status.Members[0].Health = false
+		status.Members[1].Health = false
+		status.Members[2].Agent.LastSeen = at
+		return status, nil
+	}}}
+	status, err := ObserveStatus(t.Context(), p, &Context{Cluster: c, Clock: observationClock{at: at}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Encryption.State != "Unlocked" {
+		t.Fatalf("lifecycle members fenced survivors: %+v", status)
+	}
+	for _, member := range status.Members[:2] {
+		if member.Agent.Encryption != "" || member.Health {
+			t.Fatalf("pre-observation changed excluded member: %+v", member)
+		}
+	}
+}
+
+func TestObserveEncryptionDeployedMissingReport(t *testing.T) {
+	for _, state := range []string{"primary", "unknown", "starting", "UNREACHABLE", "OFFLINE", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			status := domain.ClusterStatus{Phase: domain.PhaseReady, Members: []domain.MemberStatus{
+				{Name: "missing", Role: "data", State: state, Health: true},
+				{Name: "survivor", Role: "data", Health: true, Agent: domain.AgentStatus{Encryption: "Unlocked"}},
+			}, Conditions: []domain.Condition{{Type: "Ready", Status: "True"}}}
+			ObserveEncryption(&status, &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: "manual"}}}, nil, time.Now())
+			if status.Encryption.State != "Unknown" || status.Members[0].Agent.Encryption != "Unknown" || status.Members[0].Health ||
+				status.Phase != domain.PhaseDegraded || status.Conditions[0].Reason != "EncryptionUnavailable" {
+				t.Fatalf("missing deployed report was ignored: %+v", status)
+			}
+		})
+	}
+}
+
+func TestObserveEncryptionNoParticipantsRemainsUnknown(t *testing.T) {
+	status := domain.ClusterStatus{Members: []domain.MemberStatus{{Name: "lost", Role: "data", State: "VOLUME_LOST"}}}
+	ObserveEncryption(&status, &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: "manual"}}}, nil, time.Now())
+	if status.Encryption.State != "Unknown" {
+		t.Fatal(status.Encryption)
+	}
+}
+
+func TestObserveEncryptionExcludesConfirmedRuntimeAbsence(t *testing.T) {
+	for _, report := range []string{"", "Locked", "KMSUnreachable"} {
+		status := domain.ClusterStatus{
+			Members: []domain.MemberStatus{
+				{Name: "absent", Role: "data", State: "unknown", Health: true, Agent: domain.AgentStatus{Encryption: report}},
+				{Name: "survivor", Role: "data", Health: true, Agent: domain.AgentStatus{Encryption: "Unlocked"}},
+			},
+			Conditions: []domain.Condition{{Type: "MemberRuntimeAbsent", Key: "absent", Status: "True"}},
+		}
+		ObserveEncryption(&status, &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: "manual"}}}, nil, time.Now())
+		want := "Unlocked"
+		if report == "KMSUnreachable" {
+			// A reported KMS failure is never muted by lifecycle exclusion.
+			want = "KMSUnreachable"
+		}
+		if status.Encryption.State != want || len(status.Encryption.LockedMembers) != 0 || !status.Members[0].Health || status.Members[0].Agent.Encryption != report {
+			t.Fatalf("confirmed runtime absence counted report %q: %+v", report, status)
+		}
+	}
+}
+
+// Lifecycle exclusion skips readiness, lock and Unknown accounting only; a KMS
+// failure reported by an excluded member still reaches KMSReachable.
+func TestObserveEncryptionExcludedMemberKMSFailure(t *testing.T) {
+	for _, mode := range []string{"automatic", "manual"} {
+		for _, report := range []string{encryption.StateKMSUnreachable, encryption.StateKMSKeyNotFound} {
+			for _, lifecycle := range []string{"excluded", "volume-lost"} {
+				t.Run(mode+"/"+report+"/"+lifecycle, func(t *testing.T) {
+					excluded := domain.MemberStatus{Name: "joiner", Role: "data", State: "starting", Agent: domain.AgentStatus{Healthy: true, Encryption: report}}
+					if lifecycle == "volume-lost" {
+						excluded.State = "VOLUME_LOST"
+					} else if err := json.Unmarshal([]byte(`{"encryptionExcluded":true}`), &excluded); err != nil {
+						t.Fatal(err)
+					}
+					survivor := "Unlocked"
+					if mode == "manual" {
+						survivor = encryption.StateLocked
+					}
+					status := domain.ClusterStatus{Members: []domain.MemberStatus{
+						excluded,
+						{Name: "survivor", Role: "data", Health: true, Agent: domain.AgentStatus{Healthy: true, Encryption: survivor}},
+					}}
+					c := &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: mode, KMS: "kms"}}}
+					ObserveEncryption(&status, c, nil, time.Unix(100, 0))
+					found := false
+					for _, condition := range status.Conditions {
+						if condition.Type != encryption.ConditionKMSReachable {
+							continue
+						}
+						found = true
+						if condition.Status != "False" || condition.Reason != report {
+							t.Fatalf("excluded member's %s was muted: %+v", report, condition)
+						}
+					}
+					if !found {
+						t.Fatal("KMSReachable condition missing")
+					}
+					if slices.Contains(status.Encryption.LockedMembers, "joiner") {
+						t.Fatalf("excluded member entered lock accounting: %+v", status.Encryption)
+					}
+				})
 			}
 		}
 	}
