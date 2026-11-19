@@ -882,23 +882,14 @@ and a message directing the operator to verify healthy surviving members, then r
 karactl clusters replace-member CLUSTER MEMBER --wait
 ```
 
-**Known issue in v0.4.7–v0.4.9:** if the runtime service disappears, is imported
-again, and the initialized member's volume is also lost, the recovered member
-can remain at an unjoined stage while the loss fence skips further
-provisioning. The all-members-joined claim gate then blocks even explicit
-replacement. Queued replacements, manual and scheduled backups, restore, TLS
-rotation, restarts and agent upgrades stay Pending indefinitely and never time
-out. Accepted scale, version and configuration changes never complete. In
-v0.4.9 the operation can show “Waiting for member convergence or rollout drain
-to finish”. Cancelling and submitting another operation does not repair the
-member.
-
-The cluster is Degraded, but surviving members keep serving. Take a logical
-dump through the proxy (`mysqldump --single-transaction`) or use an existing
-backup, restore into a new cluster and verify recovered data before deleting
-the old cluster. Cluster deletion remains available. See
-[the known issue](../limitations.md#mysql-service-and-volume-loss); a fix is
-planned for a later release.
+A member whose runtime service disappeared, was imported again by runtime
+recovery and whose initialized volume was then confirmed lost no longer blocks
+operations: replacement first deletes the re-imported runtime by its recorded
+identity and waits for its confirmed absence, then proceeds as for any other
+confirmed-lost member. With a v0.4.7–v0.4.11 control plane, such a member
+remained at an unjoined stage and the all-members-joined claim gate kept even
+explicit replacement and other operations `Pending` indefinitely; see
+[the known issue](../limitations.md#mysql-service-and-volume-loss).
 
 When instance inventory reports NotFound and the persisted runtime identity is
 confirmed deleted, status reports `MemberRuntimeAbsent`, naming the member,
@@ -949,8 +940,27 @@ a commit that times out may still have been applied (see
 [client errors during rollout and replacement](#agent-rollout)).
 While a confirmed-lost member awaits explicit replacement, new rolling
 version/resource/parameter/proxy changes are deferred without taking maintenance
-ownership, so the replacement operation remains claimable. Existing rolling
-owners, orphaned rollout-drain settlement and active replacement still progress.
+ownership, so the replacement operation remains claimable. This also holds when
+runtime recovery re-imported the member's runtime before its volume was confirmed
+lost; replacement retires that re-imported runtime. Its recorded runtime identity
+must first be deleted and confirmed absent before operation admission is released.
+Runtime recovery never restarts a confirmed-lost member, so its stopped agent may
+never answer again. If that agent cannot be reached at all (an HTTP error is an
+answer), the volume keeps its recorded identity, the exact recorded runtime is
+platform-stopped or gone, and the agent has not reported the volume intact since
+the loss, the persisted loss evidence suffices to delete exactly that runtime
+(never the volume). Otherwise the agent must itself confirm the loss; while its
+runtime runs but the agent is unreachable, replacement waits.
+If the member's own agent later reports the recorded volume intact, the loss stays
+latched (it is never cleared automatically) and the runtime is not fenced
+automatically; the member's `VolumeReplacementSafe=False` message names the
+contradiction. Inspect the volume; to proceed with `replace-member`, delete that
+member's runtime on the platform, after which its fence records the absence
+without deleting anything further.
+A member whose runtime cannot be fenced (for example an unknown runtime identity)
+keeps only operation admission held; other members' recovery and full-outage
+re-formation continue. Existing
+rolling owners, orphaned rollout-drain settlement and active replacement still progress.
 Automatic add-before-remove replacement is experimental and requires
 `KARAKORAM_MYSQL_AUTO_REPLACE_LOST_VOLUMES=true` in the control-plane environment
 and a control-plane restart (default `false`; invalid non-empty values fail startup).

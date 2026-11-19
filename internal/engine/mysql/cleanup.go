@@ -58,7 +58,7 @@ func (p *Core) Cleanup(ctx context.Context, rc *engine.Context, opts domain.Dele
 			return false, err
 		}
 		m.DeployOp = nil
-		runtime, e := rc.Backend.GetService(ctx, m.Name)
+		runtime, e := engine.ObserveRetiringService(ctx, rc.Backend, m.Name, m.ServiceID, m.Volume, m.VolumeID, m.ConfirmedVolumeLost)
 		if e != nil {
 			return false, e
 		}
@@ -76,7 +76,7 @@ func (p *Core) Cleanup(ctx context.Context, rc *engine.Context, opts domain.Dele
 		if m.Volume == "" {
 			continue
 		}
-		volume, e := rc.Backend.GetService(ctx, m.Volume)
+		volume, e := engine.ObserveRetiringService(ctx, rc.Backend, m.Volume, m.VolumeID, m.Volume, m.VolumeID, m.ConfirmedVolumeLost)
 		if e != nil {
 			return false, e
 		}

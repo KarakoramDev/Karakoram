@@ -59,7 +59,13 @@ func (*Core) OperationClaimWaitReason(c *domain.Cluster) (string, error) {
 		return "Waiting for cluster formation to finish", nil
 	}
 	for _, m := range s.Members {
-		if m.Stage != "joined" || m.ImportBatch != nil || m.ProxyDraining || m.ProxyDrainOperation != "" {
+		if m.ConfirmedVolumeLost && m.Stage != "joined" && !lostRuntimeFenced(m) {
+			if m.ServiceID == "" {
+				return fmt.Sprintf("Waiting for lost member %s's unknown runtime identity to be recovered", m.Name), nil
+			}
+			return fmt.Sprintf("Waiting for lost member %s's re-imported runtime to be fenced", m.Name), nil
+		}
+		if memberHoldsOperationClaim(m) {
 			return "Waiting for member convergence or rollout drain to finish", nil
 		}
 	}
@@ -77,11 +83,21 @@ func canClaimOperation(s *state, bs backupState) bool {
 		return false
 	}
 	for _, m := range s.Members {
-		if m.Stage != "joined" || m.ImportBatch != nil || m.ProxyDraining || m.ProxyDrainOperation != "" {
+		if memberHoldsOperationClaim(m) {
 			return false
 		}
 	}
 	return true
+}
+
+func memberHoldsOperationClaim(m *member) bool {
+	// Sync cannot converge a confirmed-lost member; replacement must retire it.
+	// Its abandoned deployment releases admission only after runtime fencing.
+	return m.Stage != "joined" && !(m.ConfirmedVolumeLost && lostRuntimeFenced(m)) || m.ImportBatch != nil || m.ProxyDraining || m.ProxyDrainOperation != ""
+}
+
+func lostRuntimeFenced(m *member) bool {
+	return m.LostRuntimeFence != nil && m.LostRuntimeFence.Complete && m.LostRuntimeFence.ServiceID != "" && m.ServiceID == ""
 }
 
 // A fully cleaned, terminal certification failure has completed native restore.

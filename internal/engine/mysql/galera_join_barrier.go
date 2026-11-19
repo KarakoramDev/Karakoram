@@ -59,7 +59,7 @@ func pxcJoinAllowed(s *state, m *member) bool {
 		return true
 	}
 	for _, peer := range s.Members {
-		if peer.Role != "data" || peer.Name == s.Formation.Seed || peer.Stage == "joined" || peer.Offline || peer.Removing {
+		if peer.Role != "data" || peer.Name == s.Formation.Seed || peer.Stage == "joined" || peer.Offline || peer.Removing || peer.ConfirmedVolumeLost {
 			continue
 		}
 		// Earlier identities reserve their place even while deployment is still

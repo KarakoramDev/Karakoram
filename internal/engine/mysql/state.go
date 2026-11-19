@@ -147,7 +147,12 @@ type member struct {
 	LastGTIDExecuted        string                 `json:"lastGTIDExecuted,omitempty"`
 	// ConfirmedVolumeLost is affirmative physical/agent loss evidence, not the
 	// shared journal's broader identity-conflict status flag.
-	ConfirmedVolumeLost bool `json:"confirmedVolumeLost,omitempty"`
+	ConfirmedVolumeLost bool              `json:"confirmedVolumeLost,omitempty"`
+	LostRuntimeFence    *lostRuntimeFence `json:"lostRuntimeFence,omitempty"`
+	// LostVolumeVerified records that the member's own agent later reported
+	// its recorded volume intact. The persisted loss then never stands in for
+	// the agent's confirmation when that agent is unreachable.
+	LostVolumeVerified bool `json:"lostVolumeVerified,omitempty"`
 	// ProxyDraining temporarily withdraws a PXC writer for an agent rollout.
 	// Unlike Removing, it does not change Galera peers or retire its identity.
 	ProxyDraining       bool   `json:"proxyDraining,omitempty"`
@@ -158,6 +163,12 @@ type member struct {
 	ProxyRuntimeHash string `json:"proxyRuntimeHash,omitempty"`
 	// PendingReplicas is the admission/readiness expectation, not committed size.
 	PendingReplicas int `json:"pendingReplicas,omitempty"`
+}
+
+type lostRuntimeFence struct {
+	ServiceID string    `json:"serviceId"`
+	Op        *infra.Op `json:"op,omitempty"`
+	Complete  bool      `json:"complete,omitempty"`
 }
 type pending struct {
 	Op        infra.Op          `json:"op"`

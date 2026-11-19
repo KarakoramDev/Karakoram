@@ -301,7 +301,7 @@ func (p *Core) MemberConfig(ctx context.Context, rc *engine.Context, name string
 		enabled := rc.Cluster.Spec.Backup.PITR.Enabled && activeRepository && s.RestoreGTIDFence == "" && !m.GaleraJoinFence && (rc.Cluster.Spec.DataSource == nil || bs.CloneComplete)
 		sp.Backup = &myspec.Backup{Repository: repo, Binlog: myspec.Binlog{Enabled: enabled, RotateIntervalSeconds: o.Binlog.ArchiveInterval, ExpireSeconds: o.Binlog.ExpireSeconds}}
 	}
-	if m.Offline {
+	if m.Offline || m.ConfirmedVolumeLost {
 		desired = []string{}
 	}
 	if m.Role == "proxy" && s.RestoreGTIDFence != "" {

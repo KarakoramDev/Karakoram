@@ -358,6 +358,10 @@ func beginPXCFormationCertification(ctx context.Context, rc *engine.Context, s *
 		return nil
 	}
 	for _, m := range s.data() {
+		// The lost predecessor cannot deploy; only the joiner and survivors certify.
+		if s.Replacement != nil && s.Replacement.Old == m.Name && m.ConfirmedVolumeLost {
+			continue
+		}
 		if m.ServiceID == "" || m.Stage != "deployed" && m.Stage != "joined" {
 			return nil
 		}

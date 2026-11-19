@@ -41,6 +41,11 @@ func (p *Core) replaceMember(ctx context.Context, rc *engine.Context, op *domain
 		return engine.OpResult{Done: true}, nil
 	}
 	if !clustered(s.Topology) {
+		for _, m := range s.data() {
+			if m.ConfirmedVolumeLost {
+				return result, engine.Invalid("single-member MySQL volume loss cannot be replaced; restore a backup into a new cluster or delete this cluster")
+			}
+		}
 		return result, engine.Invalid("MySQL member replacement requires group topology")
 	}
 	if s.Replacement == nil {

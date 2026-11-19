@@ -56,7 +56,19 @@ func verifyMember(ctx context.Context, rc *engine.Context, m *member) error {
 			return err
 		}
 		if service == nil {
+			if entry.name == m.Name && lostRuntimeFenced(m) {
+				absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, m.Name, m.LostRuntimeFence.ServiceID)
+				if err != nil {
+					return err
+				}
+				if !absent {
+					return fmt.Errorf("runtime %s is not confirmed absent after its loss fence: %w", m.Name, engine.ErrConflict)
+				}
+			}
 			continue
+		}
+		if m.ConfirmedVolumeLost && (*entry.id == "" || *entry.id != service.ID) {
+			return fmt.Errorf("service %s identity conflicts with its loss fence: %w", entry.name, engine.ErrConflict)
 		}
 		if *entry.id != service.ID && !engine.HasOwnership(service, token.Token, rc.Cluster.Name, m.Name) {
 			return engine.UnverifiedOwnership(service)
