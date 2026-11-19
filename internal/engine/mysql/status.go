@@ -5,6 +5,7 @@ package mysql
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
@@ -124,6 +125,79 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 		quorumErr = checkPXCQuorumGTIDs(ctx, rc, s)
 	} else {
 		observed = observeStatusMembers(ctx, rc, s.Members)
+	}
+	// Use this sweep's existing platform reads, even if later status assembly
+	// returns early. This is a current condition, not a deduplicated event.
+	// Only established members count: creation, restore joins and lost,
+	// removing or retiring members are not a full outage.
+	established := func(m *member) bool {
+		return m.Role == "data" && m.Stage == "joined" && !m.ConfirmedVolumeLost && !m.Removing && m.Retirement == ""
+	}
+	dataObserved := false
+	dataMembers := false
+	for i, m := range s.Members {
+		if !established(m) {
+			continue
+		}
+		dataMembers = true
+		o := observed[i]
+		if o.agentObserved || o.nativeObserved {
+			dataObserved = true
+			break
+		}
+	}
+	if dataMembers && !dataObserved && rc.Cluster.Status.Phase != domain.PhaseCreating {
+		var unreachable []string
+		for i, m := range s.Members {
+			if !established(m) {
+				continue
+			}
+			description := m.Name
+			if service := observed[i].infrastructure.service; service != nil {
+				description += " (runtime " + string(service.Status) + ")"
+			}
+			unreachable = append(unreachable, description)
+		}
+		defer func() {
+			status.Conditions = append(status.Conditions, domain.Condition{Type: "DataMembersReachable", Status: "False", Reason: "AllDataMembersUnreachable", Message: strings.Join(unreachable, ", ") + ": no data member is observable; Karakoram restarts platform-stopped runtimes and re-forms a PXC/GR cluster after a full outage; see docs/mysql/operations.md full-outage recovery", LastTransitionTime: now(rc)})
+		}()
+	}
+	// Automatic full-outage recovery requires no membership change in flight.
+	// While a member is mid-join or mid-retirement and every other remaining
+	// data member was observed and none is ONLINE, name the change instead of
+	// waiting silently. Failed observations prove nothing and raise nothing.
+	if clustered(s.Topology) && s.Formation.State == "formed" && !s.Formation.reforming() {
+		if changing := membershipChangeBlocking(s); len(changing) > 0 {
+			changingName := map[string]bool{}
+			for _, entry := range changing {
+				changingName[strings.SplitN(entry, " ", 2)[0]] = true
+			}
+			stopped, observedAny := true, false
+			for i, m := range s.Members {
+				if m.Role != "data" || leftOutOfReformation(m) {
+					continue
+				}
+				o := observed[i]
+				if o.nativeObserved && o.status.MemberState == "ONLINE" {
+					stopped = false
+					break
+				}
+				if changingName[m.Name] {
+					continue
+				}
+				if !o.agentObserved && !o.nativeObserved {
+					stopped = false
+					break
+				}
+				observedAny = true
+			}
+			if stopped && observedAny {
+				message := "automatic full-outage recovery is paused while a membership change is in flight: " + strings.Join(changing, ", ") + "; " + reformationRestoreHint + ". Cancelling the in-flight replace-member or scale operation completes only once the surviving members are back online"
+				defer func() {
+					status.Conditions = append(status.Conditions, domain.Condition{Type: "GroupReformationBlocked", Status: "True", Reason: "ReformationMembershipChange", Message: message, LastTransitionTime: now(rc)})
+				}()
+			}
+		}
 	}
 	if deferred, deferredErr, ok := deferredMySQLObservation(rc, s, observed); ok {
 		return deferred, deferredErr
@@ -270,7 +344,11 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 	}
 	if r := s.Formation.Reformation; r != nil && r.Blocked != "" {
 		healthy = false
-		status.Conditions = append(status.Conditions, domain.Condition{Type: "GroupReformationBlocked", Status: "True", Reason: "UnsafeOfflineGTID", Message: r.Blocked, LastTransitionTime: now(rc)})
+		reason := "UnsafeOfflineGTID"
+		if r.LeftOutBlocked {
+			reason = "ReformationMajorityLost"
+		}
+		status.Conditions = append(status.Conditions, domain.Condition{Type: "GroupReformationBlocked", Status: "True", Reason: reason, Message: r.Blocked, LastTransitionTime: now(rc)})
 	}
 	if s.Formation.Blocked != "" {
 		healthy = false

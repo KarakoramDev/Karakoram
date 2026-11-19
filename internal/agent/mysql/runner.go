@@ -43,6 +43,7 @@ type Runner struct {
 	coverageStopped           bool
 	proxyTLSReloadFallback    bool
 	dataTLSReloadPending      bool
+	startHoldChecked          bool
 }
 
 func New() *Runner                                      { return &Runner{} }
@@ -250,8 +251,22 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	if err = syncDirectoryHierarchy(p.data, n.DataDir()); err != nil {
 		return nil, err
 	}
+	states, _ := n.Snapshot()
+	if hold, holdErr := e.checkGaleraStartHold(s, p, states["mysqld"].PID); holdErr != nil {
+		return nil, holdErr
+	} else if hold != nil {
+		n.Logger().Info("PXC member held stopped after agent restart", "position", hold.Position, "safe_to_bootstrap", hold.SafeToBootstrap)
+	}
+	var held bool
+	if s.Role == myspec.RoleData && s.Galera != nil {
+		hold, holdErr := readGaleraStartHold(p)
+		if holdErr != nil {
+			return nil, holdErr
+		}
+		held = hold != nil
+	}
 	// Config-only/offline observations must never start or initialize data.
-	wanted := !c.Maintenance && !n.Stopped("mysqld") && (c.DesiredProcesses == nil || slices.Contains(c.DesiredProcesses, "mysqld"))
+	wanted := !held && !c.Maintenance && !n.Stopped("mysqld") && (c.DesiredProcesses == nil || slices.Contains(c.DesiredProcesses, "mysqld"))
 	fresh := false
 	if wanted {
 		if err = prepareKeyring(n, s); err != nil {
@@ -298,7 +313,7 @@ func (e *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	if !wanted {
 		return []string{"my.cnf"}, stopConfigured(ctx, n, "mysqld")
 	}
-	states, _ := n.Snapshot()
+	states, _ = n.Snapshot()
 	running := states["mysqld"].PID != 0
 	if running && rekey {
 		if err = n.Action(ctx, "mysqld", "stop"); err != nil {
@@ -493,7 +508,13 @@ func (e *Runner) BeforeStart(ctx context.Context, n *agent.Node, name string) er
 	if err := prepareGaleraBootstrap(s, p, n); err != nil {
 		return err
 	}
-	return refusePersistedVariables(p)
+	if err := refusePersistedVariables(p); err != nil {
+		return err
+	}
+	if s.Role == myspec.RoleData && s.Galera != nil {
+		return clearGaleraStartHold(p)
+	}
+	return nil
 }
 func (e *Runner) Version(ctx context.Context) string {
 	s, p := e.state()
@@ -558,6 +579,15 @@ func (e *Runner) Readiness(ctx context.Context, o agent.Options, args []string) 
 	}
 	if s.Role == myspec.RoleProxy {
 		return ProxyReady(ctx, s)
+	}
+	if s.Role == myspec.RoleData && s.Galera != nil {
+		hold, err := readGaleraStartHold(dataPaths(dir))
+		if err != nil {
+			return err
+		}
+		if hold != nil {
+			return nil
+		}
 	}
 	db, err := localDB(s, dataPaths(dir))
 	if err != nil {

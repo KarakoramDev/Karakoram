@@ -161,14 +161,14 @@ func (p *Core) reconcileGaleraFormation(ctx context.Context, rc *engine.Context,
 	if r := f.Reformation; r != nil && r.State == "observing" {
 		// Preserve configuration/reload failures as reconcile errors, before
 		// starting native recovery on any member.
-		for _, m := range s.data() {
+		for _, m := range s.reformationMembers() {
 			applied, err := configApplied(ctx, rc, m)
 			if err != nil || !applied {
 				r.Blocked = "Cannot fence every stopped member"
 				return true, err
 			}
 		}
-		observations, blocked := collectOfflineRecovery(ctx, rc, s.data(), func(probe context.Context, m *member) (myspec.WSRepRecoverResponse, error) {
+		observations, blocked := collectOfflineRecovery(ctx, rc, s.reformationMembers(), func(probe context.Context, m *member) (myspec.WSRepRecoverResponse, error) {
 			var out myspec.WSRepRecoverResponse
 			// A deleted runtime's stale endpoint must not offer a bootstrap seed.
 			if err := donorRuntimePresent(probe, rc, m); err != nil {
@@ -198,10 +198,16 @@ func (p *Core) reconcileGaleraFormation(ctx context.Context, rc *engine.Context,
 			r.Blocked = err.Error()
 			return true, nil
 		}
+		// wsrep recovery reports only a seqno. The seed's last recorded
+		// online GTID set is a lower bound of what it holds now.
+		if blocked := reformationHistoryBlocked(s, seed, s.find(seed).LastGTIDExecuted); blocked != "" {
+			r.Blocked, r.LeftOutBlocked = blocked, true
+			return true, nil
+		}
 		f.Seed, f.StartPosition, f.State = seed, position, "bootstrapping"
 		f.FormationEpoch++
 		r.State, r.Blocked = "bootstrapping", ""
-		for _, m := range s.data() {
+		for _, m := range s.reformationMembers() {
 			m.Offline = m.Name != seed
 			// Recovered followers are confirmed stopped above; historical joined
 			// receipts cannot admit several new-epoch joiners simultaneously.
@@ -259,6 +265,22 @@ func (p *Core) reconcileGaleraFormation(ctx context.Context, rc *engine.Context,
 				continue
 			}
 			if err == nil && st.MemberState == "ONLINE" {
+				continue
+			}
+			primaryPresent := false
+			for _, peer := range s.data() {
+				if peer.Name == m.Name || peer.Removing || peer.Offline || peer.ConfirmedVolumeLost {
+					continue
+				}
+				if status, err := galeraStatus(ctx, rc, peer.Name); err == nil && status.Eligible() {
+					primaryPresent = true
+					break
+				}
+			}
+			if !primaryPresent {
+				// Joining without a Primary component aborts mysqld and crash-loops,
+				// hiding the all-stopped cut from Sync's full-outage detector.
+				// Leave the hold intact; detection and reformation own this case.
 				continue
 			}
 			applied, err := configApplied(ctx, rc, m)

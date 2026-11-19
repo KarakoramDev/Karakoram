@@ -311,7 +311,7 @@ func (p *Core) Sync(ctx context.Context, rc *engine.Context) (result engine.Resu
 		s.Suspended = false
 		if clustered(s.Topology) {
 			s.Formation.Reformation = &reformation{State: "observing"}
-			for _, m := range s.data() {
+			for _, m := range s.reformationMembers() {
 				m.Offline = true
 			}
 		}
@@ -384,26 +384,8 @@ func (p *Core) Sync(ctx context.Context, rc *engine.Context) (result engine.Resu
 			}
 		}
 	}
-	if clustered(s.Topology) && s.Formation.State == "formed" && (s.Formation.Reformation == nil || s.Formation.Reformation.State == "formed") {
-		allOffline := len(s.data()) > 0
-		for _, m := range s.data() {
-			st, e := live(ctx, rc, m.Name)
-			if s.Topology == "cluster" {
-				if m.Stage != "joined" || !galeraStopped(ctx, rc, m.Name) {
-					allOffline = false
-				}
-			} else if e != nil || m.Stage != "joined" || st.MemberState != "OFFLINE" && st.MemberState != "ERROR" {
-				allOffline = false
-			}
-		}
-		if allOffline {
-			s.Formation.Reformation = &reformation{State: "observing"}
-			for _, m := range s.data() {
-				m.Offline = true
-			}
-			publishRevision(s)
-			return result, nil
-		}
+	if detectFullOutage(ctx, rc, s) {
+		return result, nil
 	}
 	// Import every data identity before waiting for engine-level readiness.
 	for _, m := range s.Members {

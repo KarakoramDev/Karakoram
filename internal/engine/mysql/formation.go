@@ -164,6 +164,15 @@ func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *st
 	}
 	if r := s.Formation.Reformation; r != nil && r.State == "observing" {
 		defer p.finishRecoverySweep(rc, s)
+		r.LeftOutBlocked = false
+		blocked := reformationLostRuntimesBlocked(ctx, rc, s)
+		if blocked == "" {
+			blocked = reformationMajorityBlocked(s)
+		}
+		if blocked != "" {
+			r.Blocked, r.LeftOutBlocked = blocked, true
+			return true, nil
+		}
 		if blocked := precheckOfflineRecovery(ctx, rc, s); blocked != "" {
 			r.Blocked = blocked
 			return true, nil
@@ -197,7 +206,7 @@ func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *st
 	}
 	f := &s.Formation
 	if r := f.Reformation; r != nil && r.State == "observing" {
-		observations, blocked := collectOfflineRecovery(ctx, rc, s.data(), func(probe context.Context, m *member) (mysqloffline, error) {
+		observations, blocked := collectOfflineRecovery(ctx, rc, s.reformationMembers(), func(probe context.Context, m *member) (mysqloffline, error) {
 			if m.Stage != "deployed" && m.Stage != "joined" {
 				return mysqloffline{}, errOfflineNotDeployed
 			}
@@ -234,12 +243,16 @@ func (p *Core) reconcileFormation(ctx context.Context, rc *engine.Context, s *st
 			r.Blocked = err.Error()
 			return true, nil
 		}
+		if blocked := reformationHistoryBlocked(s, seed, observations[seed].GTID); blocked != "" {
+			r.Blocked, r.LeftOutBlocked = blocked, true
+			return true, nil
+		}
 		r.Blocked = ""
 		r.State = "bootstrapping"
 		f.Seed = seed
 		f.FormationEpoch++
 		f.State = "bootstrapping"
-		for _, m := range s.data() {
+		for _, m := range s.reformationMembers() {
 			m.Offline = m.Name != seed
 		}
 		publishRevision(s)

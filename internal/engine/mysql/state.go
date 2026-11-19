@@ -95,6 +95,9 @@ type reformation struct {
 	Observations       map[string]mysqloffline                `json:"observations,omitempty"`
 	Blocked            string                                 `json:"blocked,omitempty"`
 	GaleraObservations map[string]myspec.WSRepRecoverResponse `json:"galeraObservations,omitempty"`
+	// LeftOutBlocked marks Blocked as the left-out-member majority/history
+	// refusal rather than an unsafe or incomplete observation.
+	LeftOutBlocked bool `json:"leftOutBlocked,omitempty"`
 }
 type mysqloffline struct {
 	GTID string `json:"gtid"`

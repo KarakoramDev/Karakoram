@@ -1022,19 +1022,20 @@ See [ADR 0067](../adr/0067-mysql-lost-volume-replacement.md).
 
 All members must be stopped/fenced before choosing a seed. Recovery fails closed if evidence is missing or incompatible; do not choose the first reachable member.
 
-**Known issue since v0.4.0:** PXC does not automatically recover after all its
-members stop together. Platform-stopped runtimes can remain stopped; restarted
-members try ordinary joins without a Primary component and repeatedly abort.
-Status can show every member `UNREACHABLE`; MySQL logs can repeat
-`[WSREP] Starting replication` followed by `[MY-010119] Aborting`, and the agent
-can report `MySQL did not accept authenticated local connections before deadline`.
-Repeated identical reconciliation errors are deduplicated, so missing repeated
-events do not establish progress. Data on the members is not changed by this.
+PXC recovers automatically after all its members stop or restart together:
+agents hold `mysqld` stopped instead of joining without a Primary component, the
+control plane starts platform-stopped runtimes and then re-forms the cluster;
+see [whole-member restarts](#whole-member-restarts-and-platform-stopped-pxc-runtimes).
+This requires a v0.5.0 control plane and agents on every member. Earlier
+releases did not recover ([known issue](../limitations.md#pxc-full-outage-does-not-recover)):
+restarted members repeatedly aborted ordinary joins (MySQL logs repeat
+`[WSREP] Starting replication` followed by `[MY-010119] Aborting`) and status
+could show every member `UNREACHABLE`. Data on the members is not changed by this.
 
-Avoid simultaneous PXC member stops. Do not run `karactl mysql recover-quorum`
-or bootstrap a member by hand for this full-outage case: choosing an older
-position can discard recent transactions. For this outage with the original
-data volumes intact, use the tested retained-volume recovery:
+Do not run `karactl mysql recover-quorum` or bootstrap a member by hand for this
+full-outage case: choosing an older position can discard recent transactions.
+While members still run older agents, use the tested retained-volume recovery
+with the original data volumes intact:
 
 1. Suspend the cluster, retaining its data volumes and backups:
 
@@ -1073,7 +1074,7 @@ The v0.4.3 correction to the offline-probe timeout is control-plane-side, with
 no agent change required. Whole-group recovery and retained-volume suspend/resume
 were live-verified on Nomad with three GR members and exact data checks.
 The PXC/Galera re-formation path has test coverage, but that does not establish
-automatic recovery from this full-outage failure or a recovery-time guarantee.
+a recovery-time guarantee.
 
 | MySQL Group Replication | PXC / Galera |
 | --- | --- |
@@ -1083,6 +1084,19 @@ automatic recovery from this full-outage failure or a recovery-time guarantee.
 | Bootstrap only that seed, then join the others normally | Mark only the selected seed safe, bootstrap with its recovered position, then rejoin the others |
 
 After a crash, `grastate.dat` often contains sequence `-1`; `safe_to_bootstrap` alone cannot rank data freshness. Graceful suspension uses the same evidence-based resume policy rather than assuming shutdown order. An ordinary PXC restart also recovers its local position before rejoining; it must not turn stale bootstrap intent into a new independent cluster. Bootstrap authorization is bound to a formation epoch, preventing an old desired configuration from replaying bootstrap.
+
+### Whole-member restarts and platform-stopped PXC runtimes
+
+A PXC member whose container restarts (host reboot, platform maintenance, or a platform stop followed by a start) does not relaunch `mysqld` on its own. Its agent records a durable start hold with the last `grastate.dat` position and reports the member stopped, with a status message such as `PXC member held stopped after agent restart: awaiting control-plane rejoin admission or full-outage bootstrap`. Without the hold, a member joining while no Primary component exists aborts and restarts indefinitely, so the control plane never observes every member stopped.
+
+- **Others still Primary:** the control plane releases the held member when at least one other data member is Primary and Synced. It then rejoins through IST or SST as after any restart.
+- **Every member restarted or stopped:** no Primary component exists, so the control plane does not release any join. Once every remaining data member reports `mysqld` stopped, it runs the evidence-based re-formation above: fence, recover each position, bootstrap the highest, then rejoin the others. Platform-stopped runtimes are started again first (see [externally stopped member services](../operations.md#externally-stopped-or-deleted-member-services)), including while re-formation is observing members.
+- **Lost members:** re-formation neither waits for nor rewrites a member with a confirmed lost volume (for example one awaiting `replace-member`) that provably is not running; such a member is never restarted. A retiring member is not left out this way, even once its runtime stop has completed or its runtime is gone: until it is removed from the cluster it is a membership change in flight (see below). This applies to both PXC and Group Replication. Without the left-out members, re-formation proceeds only when the remaining initialized members are a strict majority of the data members **and** the selected seed's executed GTID set contains each confirmed-lost member's last recorded set (for PXC, whose recovery reports only a sequence number, the seed's last recorded online set). A majority alone is not proof: a group that shrank as members left cleanly commits with a majority of its current view. If either check fails or a set is unknown, re-formation waits with `GroupReformationBlocked=True` (`ReformationMajorityLost`), naming the member and the reason. `recover-quorum` does not apply because no survivor is running; restore a verified backup into a new cluster.
+- **A loss flag is not proof of a stopped member:** before leaving out a confirmed-lost member, re-formation also requires fresh platform proof that it cannot still run or commit: its lost-runtime fence has completed, or its exact recorded runtime is stopped or gone. Otherwise it waits with `GroupReformationBlocked=True` (`ReformationMajorityLost`) naming the member and its runtime state; stop or delete that runtime, or restore a verified backup into a new cluster.
+- **Membership changes in flight:** automatic full-outage recovery requires that no membership change is in flight: no member mid-join (for example a `replace-member` or scale-up joiner that has not joined) and no member retiring at any stage (handoff, drain, leave, stop, delete or credentials cleanup) until it is removed from the cluster. Such a member may hold history, still be the writer or still belong to the cluster's membership, so it is never left out, and full-outage detection does not start while it exists. Instead the cluster waits with `GroupReformationBlocked=True` (`ReformationMembershipChange`) naming each member and its stage. The condition is reported only when every other remaining data member was observed and none is `ONLINE`; failed observations alone do not raise it. Restore a verified backup into a new cluster; cancelling the in-flight `replace-member` or scale operation completes only once the surviving members are back online.
+- **Unreachable members:** while no joined data member answers, status reports `DataMembersReachable=False` (`AllDataMembersUnreachable`), with each member's runtime state. Members that are still being created, restored or joined, and confirmed-lost, removing or retiring members, are not counted; the condition is not reported while the cluster is Creating. Runtime recovery errors name the member they concern.
+
+An explicit start of `mysqld` through the agent's process control or the control plane's bootstrap admission clears the hold. Configuration pulls do not. Platform readiness treats a held member like any other stopped member, so redeployments complete and the control plane then releases or re-forms it. An agent running the old behavior relaunches `mysqld` in join mode as before. A control plane running the old behavior releases held members without checking for a Primary component, so upgrade the control plane first.
 
 Offline GTID/identity and Galera position recovery are native operations, not
 four-second health observations. GR probes have a **60-second total** control-plane

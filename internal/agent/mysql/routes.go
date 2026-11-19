@@ -84,6 +84,25 @@ func (e *Runner) status(ctx context.Context) (myspec.StatusResponse, error) {
 			return out, nil
 		}
 	}
+	if s.Galera != nil {
+		e.mu.RLock()
+		node := e.node
+		e.mu.RUnlock()
+		running := false
+		if node != nil {
+			states, _ := node.Snapshot()
+			running = states["mysqld"].PID != 0
+		}
+		if !running {
+			hold, holdErr := readGaleraStartHold(p)
+			if holdErr != nil {
+				return out, holdErr
+			}
+			if hold != nil {
+				return out, hold.diagnostic()
+			}
+		}
+	}
 	return out, err
 }
 

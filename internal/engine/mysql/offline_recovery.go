@@ -120,7 +120,7 @@ func (p *Core) finishRecoverySweep(rc *engine.Context, s *state) {
 }
 
 func precheckOfflineRecovery(ctx context.Context, rc *engine.Context, s *state) string {
-	_, blocked := collectOfflineRecovery(ctx, rc, s.data(), func(probe context.Context, m *member) (bool, error) {
+	_, blocked := collectOfflineRecovery(ctx, rc, s.reformationMembers(), func(probe context.Context, m *member) (bool, error) {
 		if m.Stage != "deployed" && m.Stage != "joined" {
 			return false, errOfflineNotDeployed
 		}

@@ -29,6 +29,11 @@ import (
 // engine and agent-serving certificate/credential is retained from Core export.
 func startNativeGaleraAgent(t *testing.T, ctx context.Context, fixture nativeGaleraConfig, s myspec.Spec, dir string) *groupRunnerAgent {
 	t.Helper()
+	return startNativeGaleraAgentLog(t, ctx, fixture, s, dir, "")
+}
+
+func startNativeGaleraAgentLog(t *testing.T, ctx context.Context, fixture nativeGaleraConfig, s myspec.Spec, dir, suffix string) *groupRunnerAgent {
+	t.Helper()
 	// Native provisioning supplies the empty durable directory, just as a
 	// backend mounts a newly allocated volume before launching the agent.
 	// Keep the CP VolumeIdentity intact: production volumeSafety verifies the
@@ -39,7 +44,7 @@ func startNativeGaleraAgent(t *testing.T, ctx context.Context, fixture nativeGal
 	}
 	// Keep harness diagnostics outside the durable volume: an unknown log in
 	// a fresh volume would correctly make volumeSafety refuse initialization.
-	logPath := filepath.Join(dir, s.Member+"-agent.log")
+	logPath := filepath.Join(dir, s.Member+"-agent"+suffix+".log")
 	agentLog, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +58,9 @@ func startNativeGaleraAgent(t *testing.T, ctx context.Context, fixture nativeGal
 	}
 	a.config.EngineSpec = raw
 	a.config.ConfigVersion = 1
+	if fixture.config.ConfigVersion > a.config.ConfigVersion {
+		a.config.ConfigVersion = fixture.config.ConfigVersion
+	}
 	if s.Role == myspec.RoleProxy {
 		a.config.DesiredProcesses = []string{"proxysql"}
 	} else {
@@ -130,7 +138,7 @@ func startNativeGaleraAgent(t *testing.T, ctx context.Context, fixture nativeGal
 		status, statusErr := a.client.Status(observation)
 		cancelObservation()
 		lastStatus, lastStatusErr = status, statusErr
-		if statusErr == nil && status.ConfigVersion == 1 && status.Error == "" {
+		if statusErr == nil && status.ConfigVersion == a.config.ConfigVersion && status.Error == "" {
 			return a
 		}
 		message := status.Error

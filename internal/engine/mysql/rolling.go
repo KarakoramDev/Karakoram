@@ -730,10 +730,12 @@ func (p *Core) reconcileRolling(ctx context.Context, rc *engine.Context, s *stat
 		if clustered(s.Topology) && m.Role == "data" {
 			// Existing data identities are rejoined, never cloned across versions.
 			st, err := live(ctx, rc, m.Name)
-			if err != nil {
+			// A redeployed PXC agent holds mysqld stopped and has no native status
+			// until formation admits its rejoin while another member is Primary.
+			if err != nil && s.Topology != "cluster" {
 				return true, err
 			}
-			if st.MemberState != "ONLINE" {
+			if err != nil || st.MemberState != "ONLINE" {
 				_, err = p.reconcileFormation(ctx, rc, s)
 				return true, err
 			}

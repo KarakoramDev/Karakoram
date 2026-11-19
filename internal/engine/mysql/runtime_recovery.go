@@ -19,7 +19,8 @@ import (
 // Runtime repair never imports storage. Intentional stops remain owned by their
 // lifecycle operation; a lost member remains fenced throughout replacement.
 func (p *Core) recoverRuntimes(ctx context.Context, rc *engine.Context, s *state) (bool, error) {
-	if s.Suspended || rc.Cluster.Deleting || s.Pending != nil || s.Rolling != nil || s.Formation.State != "formed" || s.Formation.Reformation != nil && s.Formation.Reformation.State != "formed" {
+	observing := s.Formation.Reformation != nil && s.Formation.Reformation.State == "observing"
+	if s.Suspended || rc.Cluster.Deleting || s.Pending != nil || s.Rolling != nil || s.Formation.State != "formed" || s.Formation.Reformation != nil && s.Formation.Reformation.State != "formed" && !observing {
 		return false, nil
 	}
 	bs, err := loadBackupState(rc.Cluster)
@@ -29,10 +30,13 @@ func (p *Core) recoverRuntimes(ctx context.Context, rc *engine.Context, s *state
 	if bs.RestoreOperation != nil || s.GaleraTLS != nil || s.TLSRotation != nil {
 		return false, nil
 	}
-	// Recovery's read-only discovery shares Sync/Status's bounded pass. Only
-	// the subsequent destructive replacement proof uses fresh actor reads.
+	// Prefer the shared pass cache. Unreachable agents can exhaust its budget
+	// before runtime discovery; only that failed read gets a fresh bounded retry.
 	readService := func(ctx context.Context, name string) (*infra.Service, error) {
 		service, err := mysqlReadService(ctx, rc, name)
+		if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, engine.ErrObservationBudgetExhausted)) {
+			service, err = mysqlReadService(freshMySQLReads(ctx), rc, name)
+		}
 		if m := s.find(name); m != nil && m.Role == "proxy" && service != nil {
 			desired := desiredComponent(rc, m)
 			if engine.ProxyRolloutSuperseded(err, m.Name, desired.Replicas, desired.Resources) {
@@ -50,7 +54,7 @@ func (p *Core) recoverRuntimes(ctx context.Context, rc *engine.Context, s *state
 	members := make([]*member, 0, len(s.Members))
 	var reads sync.WaitGroup
 	for _, m := range s.Members {
-		if m.Offline || m.Removing || m.ConfirmedVolumeLost || m.RuntimeRecovery.VolumeLost || m.Stage != "joined" {
+		if m.Offline && !(observing && m.Role == "data") || m.Removing || m.ConfirmedVolumeLost || m.RuntimeRecovery.VolumeLost || m.Stage != "joined" {
 			continue
 		}
 		members = append(members, m)
@@ -73,7 +77,7 @@ func (p *Core) recoverRuntimes(ctx context.Context, rc *engine.Context, s *state
 		}
 	}
 	for _, m := range s.Members {
-		if m.Removing || m.Offline || m.Retirement != "" || m.Stage != "joined" && !m.RuntimeRecovery.Initialized || desiredComponent(rc, m).Replicas == 0 {
+		if m.Removing || m.Offline && !(observing && m.Role == "data") || m.Retirement != "" || m.Stage != "joined" && !m.RuntimeRecovery.Initialized || desiredComponent(rc, m).Replicas == 0 {
 			continue
 		}
 		if s.Replacement != nil && s.Replacement.Old == m.Name && m.ConfirmedVolumeLost {
@@ -94,7 +98,7 @@ func (p *Core) recoverRuntimes(ctx context.Context, rc *engine.Context, s *state
 		if !m.ConfirmedVolumeLost {
 			out, err = engine.ReconcileRuntime(ctx, rc, engine.RuntimeMember{MemberService: engine.MemberService{Cluster: rc.Cluster.Name, Member: m.Name, Token: tok.Token, Volume: m.Volume, Resources: m.Resources, Containers: max(1, m.Replicas)}, ServiceID: &m.ServiceID, VolumeID: m.VolumeID, Recovery: &m.RuntimeRecovery, ReadService: readService, ReadStatus: readStatus})
 			if err != nil {
-				return true, err
+				return true, fmt.Errorf("runtime recovery for member %s: %w", m.Name, err)
 			}
 		}
 		if out.Busy || out.Imported || out.VolumeLost {
