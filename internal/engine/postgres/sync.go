@@ -670,10 +670,6 @@ func (p *Core) Sync(ctx context.Context, rc *engine.Context) (result engine.Resu
 		return p.scaleDown(ctx, rc, s, result)
 	}
 	for _, m := range s.data() {
-		if m.EtcdState == "pending" {
-			rc.SyncWait = fmt.Sprintf("adding etcd learner %s", m.Name)
-			return result, p.addLearner(ctx, rc, s, m)
-		}
 		if m.EtcdLearner && m.Stage == "joined" && s.Replacement == nil {
 			rc.SyncWait = fmt.Sprintf("promoting etcd learner %s", m.Name)
 			return result, p.promoteLearner(ctx, rc, s, m)
@@ -762,6 +758,20 @@ func (p *Core) Sync(ctx context.Context, rc *engine.Context) (result engine.Resu
 			p.track(s, m, "import", op)
 			return result, nil
 		}
+	}
+	// Admit learners only once their infrastructure exists, so a refused
+	// provision cannot strand etcd's single learner slot, and before deploying
+	// so the first start receives the post-admission initial cluster.
+	for _, m := range s.data() {
+		if m.EtcdState != "pending" || m.Stage == "planned" {
+			continue
+		}
+		if cp := s.Replacement; cp != nil && cp.New == m.Name && lostEtcdPredecessor(s.find(cp.Old), m) {
+			rc.SyncWait = fmt.Sprintf("waiting for lost predecessor %s to leave etcd", cp.Old)
+			return result, nil
+		}
+		rc.SyncWait = fmt.Sprintf("adding etcd learner %s", m.Name)
+		return result, p.addLearner(ctx, rc, s, m)
 	}
 	for _, m := range s.Members {
 		if desiredComponent(rc, m).Replicas == 0 {

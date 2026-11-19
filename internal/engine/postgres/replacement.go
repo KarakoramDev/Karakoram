@@ -98,7 +98,13 @@ func (p *Core) replaceMember(ctx context.Context, rc *engine.Context, op *domain
 		m := s.newGroupMember(rc.Cluster, old.Group)
 		m.ReplacesVolume = old.Volume
 		m.PlacementAvoid = avoid
-		s.Replacement = &replacementState{Operation: op.ID, Old: old.Name, New: m.Name, Stage: "join", Relocate: payload.Relocate, AvoidGroup: payload.AvoidGroup}
+		stage := "join"
+		if lostEtcdPredecessor(old, m) {
+			// A lost voter blocks strict-reconfig learner admission. Remove it
+			// first, as its own checkpoint, before the replacement joins.
+			stage = "evict-lost"
+		}
+		s.Replacement = &replacementState{Operation: op.ID, Old: old.Name, New: m.Name, Stage: stage, Relocate: payload.Relocate, AvoidGroup: payload.AvoidGroup}
 	}
 	cp := s.Replacement
 	if cp.Operation != op.ID {
@@ -118,7 +124,23 @@ func (p *Core) advanceReplacement(ctx context.Context, rc *engine.Context, s *st
 		return result, fmt.Errorf("replacement identity missing: %w", engine.ErrNotFound)
 	}
 	switch cp.Stage {
+	case "evict-lost":
+		if old == nil {
+			return result, engine.ErrNotFound
+		}
+		done, e := evictLostPredecessor(ctx, rc, s, old)
+		if e != nil {
+			return result, e
+		}
+		if done {
+			cp.Stage = "join"
+		}
 	case "join":
+		if lostEtcdPredecessor(old, next) {
+			// Checkpoints written before the eviction stage existed.
+			cp.Stage = "evict-lost"
+			break
+		}
 		if next.Stage == "joined" {
 			st, e := live(ctx, rc, next.Name)
 			if e != nil {
@@ -126,6 +148,10 @@ func (p *Core) advanceReplacement(ctx context.Context, rc *engine.Context, s *st
 			}
 			if st.Running && st.Role == "replica" && st.Streaming {
 				cp.Stage = "fence"
+				if old != nil && old.Retirement == "removed-etcd" {
+					// The lost predecessor was fenced and left etcd first.
+					cp.Stage = "promote"
+				}
 			}
 		}
 	case "fence", "switchover":
@@ -276,7 +302,10 @@ func (p *Core) CancelOperation(ctx context.Context, rc *engine.Context, op *doma
 	}
 	if cp.Recovery == "" {
 		old := s.find(cp.Old)
-		if cp.Stage == "join" || cp.Stage == "fence" && old != nil && old.Retirement == "" {
+		// Rollback never touches the predecessor: a lost predecessor keeps its
+		// partial fence or completed etcd removal, and a later replace-member
+		// resumes from that persisted retirement state.
+		if cp.Stage == "evict-lost" || cp.Stage == "join" || cp.Stage == "fence" && old != nil && old.Retirement == "" {
 			cp.Recovery = "rollback"
 		} else {
 			cp.Recovery = "complete"

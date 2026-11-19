@@ -87,6 +87,12 @@ func internalRequest(ctx context.Context, s pgspec.Spec, host string, port int, 
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 			return errors.New(classifySwitchoverRejection(string(body)))
 		}
+		if strings.HasPrefix(path, "/v3/") {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if detail := etcdErrorDetail(body); detail != "" {
+				return fmt.Errorf("etcd returned HTTP %d: %s", resp.StatusCode, detail)
+			}
+		}
 		return &internalStatusError{status: resp.StatusCode}
 	}
 	if output != nil {
@@ -101,6 +107,32 @@ type internalStatusError struct{ status int }
 
 func (e *internalStatusError) Error() string {
 	return fmt.Sprintf("internal PostgreSQL service returned HTTP %d", e.status)
+}
+
+// etcdErrorDetail extracts the bounded gRPC-gateway diagnostic, such as
+// "etcdserver: unhealthy cluster" when strict reconfiguration refuses a change.
+func etcdErrorDetail(body []byte) string {
+	var gateway struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &gateway) != nil {
+		return ""
+	}
+	detail := gateway.Message
+	if detail == "" {
+		detail = gateway.Error
+	}
+	detail = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 127 {
+			return ' '
+		}
+		return r
+	}, detail)
+	if len(detail) > 256 {
+		detail = detail[:256]
+	}
+	return strings.TrimSpace(detail)
 }
 func patroniRequest(ctx context.Context, s pgspec.Spec, method, path string, input, output any) error {
 	return internalRequest(ctx, s, localHost(s), pgspec.PortPatroni, method, path, input, output, true)
@@ -741,6 +773,9 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 			if err != nil {
 				if action == pgspec.ActionSwitchover {
 					actionJSON(w, http.StatusConflict, agentapi.ErrorResponse{Error: safeSwitchoverRejection(err)})
+				} else if action == pgspec.ActionEtcdMember {
+					// The control plane surfaces only JSON diagnostics.
+					actionJSON(w, http.StatusConflict, agentapi.ErrorResponse{Error: err.Error()})
 				} else {
 					http.Error(w, err.Error(), http.StatusConflict)
 				}

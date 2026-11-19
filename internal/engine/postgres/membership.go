@@ -4,10 +4,14 @@ package postgres
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 	"github.com/KarakoramDev/Karakoram/internal/engine/postgres/pgspec"
+	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
 
 // etcdVoter requires a successful membership RPC, not just a constructed agent
@@ -53,7 +57,25 @@ func (p *Core) addLearner(ctx context.Context, rc *engine.Context, s *state, m *
 			}
 		}
 	}
-	if !found {
+	if found {
+		// The add-learner response was lost. A list carries no initial
+		// cluster, and the persisted member set may still name a lost voter
+		// that already left etcd, so rebuild it from authoritative membership.
+		var initial []string
+		for _, peer := range response.Members {
+			name := peer.Name
+			if name == "" && slices.Contains(peer.PeerURL, peerURL) {
+				name = m.Name
+			}
+			if name == "" {
+				return fmt.Errorf("%w: etcd member %s has not started; its initial cluster entry is unknown", engine.ErrUnavailable, peer.ID)
+			}
+			for _, u := range peer.PeerURL {
+				initial = append(initial, name+"="+u)
+			}
+		}
+		response.InitialCluster = strings.Join(initial, ",")
+	} else {
 		if err = a.Engine(ctx, "postgres", "etcd-member", pgspec.EtcdMemberRequest{Op: "add-learner", Name: m.Name, PeerURL: peerURL}, &response); err != nil {
 			return err
 		}
@@ -132,5 +154,136 @@ func removeEtcdMember(ctx context.Context, rc *engine.Context, s *state, m *memb
 		}
 	}
 	m.EtcdID = ""
+	return nil
+}
+
+// lostEtcdPredecessor reports whether a replacement's learner admission must
+// wait for its predecessor's removal. etcd's strict reconfiguration check
+// refuses every member add while any voter is disconnected, so a predecessor
+// with confirmed volume loss would otherwise block its own replacement.
+func lostEtcdPredecessor(old, next *member) bool {
+	return old != nil && next != nil && old.Group == 0 && next.EtcdState == "pending" &&
+		old.RuntimeRecovery.VolumeLost && old.Retirement != "removed-etcd"
+}
+
+// evictLostPredecessor fences a predecessor whose volume is confirmed lost
+// through the infrastructure fallback (stopped or absent runtime plus a
+// surviving quorum-backed primary) and only then removes its etcd voter.
+func evictLostPredecessor(ctx context.Context, rc *engine.Context, s *state, old *member) (bool, error) {
+	if old.Retirement == "" {
+		// Durable loss may stem from one earlier observation. Re-establish it
+		// before the first fence step stops a runtime ahead of its successor.
+		if err := reconfirmVolumeLoss(ctx, rc, old); err != nil {
+			return false, err
+		}
+	}
+	fenced, err := fenceRetirement(ctx, rc, s, old)
+	if err != nil || !fenced {
+		return false, err
+	}
+	if err := removeLostEtcdVoter(ctx, rc, s, old); err != nil {
+		return false, err
+	}
+	old.Removing = true
+	old.Retirement = "removed-etcd"
+	return true, nil
+}
+
+// reconfirmVolumeLoss accepts only fresh, identity-bound loss evidence: the
+// recorded volume incarnation confirmed absent or lost by the backend, or the
+// member's own agent reporting its retained volume identity as lost.
+func reconfirmVolumeLoss(ctx context.Context, rc *engine.Context, m *member) error {
+	volume, err := rc.Backend.GetService(ctx, m.Volume)
+	if err != nil {
+		if engine.ConfirmedVolumeLoss(err, m.Volume, m.VolumeID) {
+			return nil
+		}
+		return err
+	}
+	if volume == nil {
+		if m.VolumeID == "" {
+			return nil // Legacy record: the hostname read is the only identity.
+		}
+		absent, err := infra.ConfirmServiceAbsent(ctx, rc.Backend, m.Volume, m.VolumeID)
+		if err != nil || absent {
+			return err
+		}
+	} else if rc.Agents != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, engine.ObservationTimeout)
+		defer cancel()
+		if client, err := rc.Agents.Dial(probeCtx, rc.Cluster.Ref(), m.Name); err == nil {
+			defer client.Close()
+			status, err := client.Status(probeCtx)
+			if err == nil && status.Volume != nil && status.Volume.Lost {
+				identity := status.Volume.Identity
+				if identity.Member == m.Name && identity.Volume == m.Volume && identity.VolumeID == m.VolumeID {
+					return nil
+				}
+			}
+		}
+	}
+	return fmt.Errorf("%w: loss of volume %s for member %s is not reconfirmed; refusing to fence it before its replacement joins", engine.ErrUnavailable, m.Volume, m.Name)
+}
+
+// removeLostEtcdVoter removes a fenced predecessor only while it no longer
+// answers as a running member and the remaining voters, each verified by its
+// own linearizable DCS probe, keep a quorum.
+func removeLostEtcdVoter(ctx context.Context, rc *engine.Context, s *state, old *member) error {
+	a, response, err := etcdVoter(ctx, rc, s, old.Name)
+	if err != nil {
+		return err
+	}
+	var byURL, byID *pgspec.EtcdMember
+	for i, peer := range response.Members {
+		if slices.Contains(peer.PeerURL, "https://"+old.Name+":2380") {
+			if byURL != nil {
+				return fmt.Errorf("%w: several etcd members use the peer URL of %s", engine.ErrConflict, old.Name)
+			}
+			byURL = &response.Members[i]
+		}
+		if old.EtcdID != "" && peer.ID == old.EtcdID {
+			byID = &response.Members[i]
+		}
+	}
+	// A recorded ID naming another member's URL is stale; never guess.
+	if byID != nil && byID != byURL {
+		return fmt.Errorf("%w: recorded etcd ID of %s identifies a different member", engine.ErrConflict, old.Name)
+	}
+	target := byURL
+	var remaining []pgspec.EtcdMember
+	for i, peer := range response.Members {
+		if &response.Members[i] != target && !peer.Learner {
+			remaining = append(remaining, peer)
+		}
+	}
+	if target == nil {
+		old.EtcdID = ""
+		return nil
+	}
+	// The infrastructure fence proved the runtime stopped or absent; an
+	// identity-bound agent still reporting PostgreSQL or etcd contradicts it.
+	if st, err := live(ctx, rc, old.Name); err == nil && (st.Running || st.EtcdHealthy || st.EtcdMemberID != "") {
+		return fmt.Errorf("%w: lost member %s still reports a running PostgreSQL or etcd member; refusing to remove its etcd voter", engine.ErrUnavailable, old.Name)
+	}
+	if !target.Learner {
+		healthy := 0
+		for _, peer := range remaining {
+			m := s.find(peer.Name)
+			if m == nil || m.Name == old.Name || m.Group != 0 || m.Role != "data" {
+				continue
+			}
+			st, err := live(ctx, rc, m.Name)
+			if err == nil && st.EtcdHealthy && (st.EtcdMemberID == "" || st.EtcdMemberID == peer.ID) {
+				healthy++
+			}
+		}
+		if quorum := len(remaining)/2 + 1; len(remaining) == 0 || healthy < quorum {
+			return fmt.Errorf("%w: removing lost etcd voter %s requires %d healthy remaining voters, verified %d of %d", engine.ErrUnavailable, old.Name, quorum, healthy, len(remaining))
+		}
+	}
+	if err := a.Engine(ctx, "postgres", "etcd-member", pgspec.EtcdMemberRequest{Op: "remove", MemberID: target.ID}, nil); err != nil {
+		return err
+	}
+	old.EtcdID = ""
 	return nil
 }

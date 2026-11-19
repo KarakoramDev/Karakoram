@@ -457,23 +457,24 @@ minutes.
 
 HA requires at least one proxy; only single permits zero. Multiple stateless proxy replicas require provider horizontal scaling. Resource changes use replica-first ordering. Persistent disks only grow, and growth needs provider `diskGrowth`; requested size is not a quota on providers without quota enforcement.
 
-**Known issue since v0.2.0:** confirmed loss of an HA member's initialized
-volume can leave both automatic and explicit replacement retrying
-`POST /v1/postgres/etcd-member: HTTP 409`. The new member is added as an etcd
-learner before it is provisioned, while the lost voter is removed only after
-the replacement joins and fencing completes. With strict reconfiguration
-checks enabled, etcd refuses the attempted change. Cancelling and submitting
-`karactl clusters replace-member CLUSTER MEMBER` again does not repair this
-ordering. Backups, upgrades and further replacements wait behind it.
+**Lost HA member volume (fixed in v0.5.0):** replacement of a member whose
+initialized volume was confirmed lost starts by evicting it. The loss is
+re-confirmed against the recorded volume identity, the lost runtime is fenced,
+and its etcd voter is removed only when its agent no longer reports PostgreSQL
+or etcd and the remaining voters, each with a verified linearizable read, keep
+a quorum. Only then is the new member admitted as an etcd learner. A
+replacement left waiting by an older control plane moves back to eviction after
+the upgrade. Agents report etcd membership failures with their cause instead of
+a bare HTTP 409.
 
-The remaining members keep serving, but a three-member etcd cluster now has
-one dead voter: another failure loses quorum and makes the database read-only.
-Keep the survivors running. Take a logical dump through the cluster endpoint
-with `pg_dump`, restore it into a new cluster, verify the recovered data and
-client access, then delete the old cluster; cluster deletion remains available.
-Do not change etcd membership or disable its safety checks by hand. See
-[the known issue](../limitations.md#postgres-ha-lost-volume-replacement);
-a fix is planned for a later release.
+With a v0.4.11 or older control plane (since v0.2.0), both automatic and
+explicit replacement kept retrying `POST /v1/postgres/etcd-member: HTTP 409`:
+the new member was added as a learner while the lost voter was still a member,
+and etcd's strict reconfiguration check refused it. Backups, upgrades and
+further replacements waited behind it, and another failure in a three-member
+cluster lost etcd quorum. Do not change etcd membership or disable its safety
+checks by hand. See
+[the known issue](../limitations.md#postgres-ha-lost-volume-replacement).
 
 If resource bounds prevent a runtime from starting, correct the bounds through
 the cluster spec. Reconciliation supersedes a failed obsolete resize and applies

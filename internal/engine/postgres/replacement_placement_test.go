@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -33,10 +34,15 @@ func TestReplacementPlacementSurvivesFrozenImport(t *testing.T) {
 				rc.Backend = backend
 				payload, _ := json.Marshal(map[string]any{"member": old.Name, "relocate": relocate, "avoidGroup": "node-a"})
 				op := &domain.Operation{ID: "placement", Kind: domain.OperationReplaceMember, Payload: payload}
-				if _, err := p.RunOperation(t.Context(), rc, op); err != nil {
+				// A lost predecessor is evicted first; without fresh loss
+				// evidence that stage waits, but placement is already frozen.
+				if _, err := p.RunOperation(t.Context(), rc, op); err != nil && (!lost || !errors.Is(err, engine.ErrUnavailable)) {
 					t.Fatal(err)
 				}
 				s, _ = load(rc.Cluster)
+				if want := map[bool]string{false: "join", true: "evict-lost"}[lost]; s.Replacement.Stage != want {
+					t.Fatalf("replacement stage = %q, want %q", s.Replacement.Stage, want)
+				}
 				next := s.find(s.Replacement.New)
 				raw, _ := json.Marshal(next)
 				var recorded struct {
