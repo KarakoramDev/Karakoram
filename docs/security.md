@@ -87,12 +87,19 @@ or `EXECUTE` on server file-access functions such as `pg_read_file`,
 role API does not offer these memberships; granting them natively accepts that
 equivalence.
 
-Since v0.4.12, upgraded agents change etcd membership only on a request signed
-by the control plane for that cluster. The signature names one member at its
-own peer URL and binds the request to the membership the control plane
-listed. The signing key never leaves the control plane. This narrows what the
-agent API accepts from a member token; it does not reduce the authority of the
-member credentials described above.
+Since v0.5.0, an upgraded agent whose applied configuration contains the
+cluster's membership authority changes etcd membership only on a request
+signed by the control plane. The signature names one member at its own peer
+URL and binds the request to the membership the control plane listed. The
+private signing key never leaves the control plane.
+
+This enforcement requires both an upgraded control plane and agent, with the
+authority applied to that agent. Old agents retain the legacy protocol.
+Configurations without an authority retain unsigned changes for old control
+planes and rollback compatibility; rolling back the control plane can
+therefore reopen the unsigned route once its configuration is applied.
+This narrows what the agent API accepts from a member token; it does not
+reduce the authority of the member credentials described above.
 
 ## Agent access (MCP) security model
 
