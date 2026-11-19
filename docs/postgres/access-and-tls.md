@@ -21,6 +21,11 @@ connection files contain the same secret; protect them as credentials. Hiding
 system roles from the native role API does **not** mean the administrator is
 never disclosed.
 
+The superuser, and any role granted server file or program access
+(`pg_read_server_files`, `pg_write_server_files`, `pg_execute_server_program`
+or file-access functions), is equivalent to full cluster control, not only
+database access. See [PostgreSQL HA member trust](../security.md#postgresql-ha-member-trust).
+
 Starting with v0.4.7, rotate `postgres` in place with the durable system-user
 operation (PostgreSQL single/Patroni HA, Citus and Supabase):
 

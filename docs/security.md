@@ -61,6 +61,39 @@ not remove an old image's sudo grant. Ordinary container/process restarts and
 retained-source recovery keep the previously submitted policy. See
 [upgrading to v0.4.10](upgrade.md#upgrading-to-v0410).
 
+## PostgreSQL HA member trust
+
+As in [Patroni](https://patroni.readthedocs.io/) deployments generally, every
+PostgreSQL HA data member holds credentials with **cluster-wide** authority:
+
+- its [etcd](https://etcd.io) client certificate is accepted by every etcd
+  member for the whole distributed configuration store (DCS), including keys
+  and membership;
+- its Patroni REST, replication and `postgres` superuser credentials are
+  shared by the cluster.
+
+A member's agent token retrieves that member's configuration, including these
+credentials. Treat the agent token, the member's data directory and the member
+runtime as cluster-administrative secrets, and keep agent (9443), Patroni
+(8008) and etcd (2379/2380) ports on the private network.
+
+The agent and the database processes run as the same Unix user, so a database
+role that can read or write server files or run server programs reaches those
+credentials and is **equivalent to full cluster control**. Do not grant any of
+these to application or other non-administrative identities: superuser,
+`pg_read_server_files`, `pg_write_server_files`, `pg_execute_server_program`,
+or `EXECUTE` on server file-access functions such as `pg_read_file`,
+`pg_read_binary_file`, `pg_ls_dir`, `lo_import` and `lo_export`. The Karakoram
+role API does not offer these memberships; granting them natively accepts that
+equivalence.
+
+Since v0.4.12, upgraded agents change etcd membership only on a request signed
+by the control plane for that cluster. The signature names one member at its
+own peer URL and binds the request to the membership the control plane
+listed. The signing key never leaves the control plane. This narrows what the
+agent API accepts from a member token; it does not reduce the authority of the
+member credentials described above.
+
 ## Agent access (MCP) security model
 
 The [management MCP server](mcp.md) and the per-cluster [data MCP gateway](data-mcp.md) are additional clients of the same control plane, not a second authorization system. Their controls are credentials, server-side enforcement and human confirmation; the list of what they do not protect against is as important as the list of what they do.
