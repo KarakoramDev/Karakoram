@@ -47,6 +47,7 @@ type Runner struct {
 	bootstrapHash     [32]byte
 	bootstrapSince    time.Time
 	bootstrapError    string
+	etcdChallenges    etcdChallenges
 }
 
 func New() *Runner                  { return &Runner{} }

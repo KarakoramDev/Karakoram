@@ -244,6 +244,11 @@ type Spec struct {
 	// Patroni REST and etcd (server+client usages); CAPEM is the trust anchor.
 	CAPEM      string       `json:"caPEM"`
 	ServerCert *Certificate `json:"serverCert,omitempty"`
+
+	// EtcdMemberAuthority is the base64 Ed25519 public key whose holder, the
+	// control plane only, authorizes etcd membership changes. Omitted for
+	// agents without support; an agent without it keeps the legacy protocol.
+	EtcdMemberAuthority string `json:"etcdMemberAuthority,omitempty"`
 }
 
 // TDE carries public broker coordinates and an agent-local key derivation hook.
@@ -499,12 +504,25 @@ type SwitchoverRequest struct {
 	Candidate string `json:"candidate,omitempty"`
 }
 
-// EtcdMemberRequest mutates etcd membership.
+// EtcdMemberRequest lists or mutates etcd membership. Agents configured with
+// an EtcdMemberAuthority accept a mutation only with a control-plane
+// Authorization naming its complete target: Name and PeerURL, plus MemberID
+// for promote and remove.
 type EtcdMemberRequest struct {
 	Op       string `json:"op"` // list, add-learner, promote, remove
 	Name     string `json:"name,omitempty"`
 	PeerURL  string `json:"peerUrl,omitempty"`
 	MemberID string `json:"memberId,omitempty"`
+	// Authorization is omitted for agents that issued no challenge.
+	Authorization *EtcdMemberAuthorization `json:"authorization,omitempty"`
+}
+
+// EtcdMemberAuthorization binds one membership change to a single-use
+// challenge from the receiving agent and the membership it listed.
+type EtcdMemberAuthorization struct {
+	Challenge  string `json:"challenge"`
+	Membership string `json:"membership"`
+	Signature  string `json:"signature"`
 }
 
 // EtcdMember is one etcd member.
@@ -520,6 +538,10 @@ type EtcdMemberResponse struct {
 	Members []EtcdMember `json:"members"`
 	// InitialCluster is returned by add-learner for the new member's first start.
 	InitialCluster string `json:"initialCluster,omitempty"`
+	// Challenge and Membership are returned by list on agents supporting
+	// authorized membership changes; legacy agents omit both.
+	Challenge  string `json:"challenge,omitempty"`
+	Membership string `json:"membership,omitempty"`
 }
 
 // ActionResponse is a generic acknowledgement.

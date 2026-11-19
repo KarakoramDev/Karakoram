@@ -37,6 +37,7 @@ type fakeBackend struct {
 	reloads             []string
 	etcd                map[string]pgspec.EtcdMember
 	actions             []string
+	etcdAuth            fakeEtcdAuthority
 	statusOverrides     map[string]pgspec.StatusResponse
 	statusWireOverrides map[string]json.RawMessage
 	genericOverrides    map[string]agentapi.Status
@@ -368,8 +369,8 @@ func setupWithStatePath(t *testing.T, topology, statePath string) (*Core, *engin
 			}
 			json.NewEncoder(w).Encode(pgspec.ActionResponse{OK: true})
 		case "/v1/postgres/etcd-member":
-			var request pgspec.EtcdMemberRequest
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
 				t.Error(err)
 			}
 			if b.etcd == nil {
@@ -383,7 +384,18 @@ func setupWithStatePath(t *testing.T, topology, statePath string) (*Core, *engin
 					}
 				}
 			}
-			b.actions = append(b.actions, request.Op+":"+request.Name+":"+request.MemberID)
+			request, diagnostic := b.authorizeEtcd(t, rc, s, name, raw)
+			if diagnostic != "" {
+				w.WriteHeader(http.StatusConflict)
+				json.NewEncoder(w).Encode(agentapi.ErrorResponse{Error: diagnostic})
+				return
+			}
+			// Targets of promote and remove are logged by ID, as before.
+			target := ""
+			if request.Op == "add-learner" {
+				target = request.Name
+			}
+			b.actions = append(b.actions, request.Op+":"+target+":"+request.MemberID)
 			switch request.Op {
 			case "add-learner":
 				for _, peer := range b.etcd {
@@ -416,6 +428,10 @@ func setupWithStatePath(t *testing.T, topology, statePath string) (*Core, *engin
 				entries = append(entries, peer.Name+"="+peer.PeerURL[0])
 			}
 			response.InitialCluster = strings.Join(entries, ",")
+			if request.Op == "list" && !b.etcdAuth.legacy {
+				response.Challenge = b.etcdAuth.issue(name)
+				response.Membership = pgspec.EtcdMembershipDigest(response.Members)
+			}
 			json.NewEncoder(w).Encode(response)
 		case "/v1/postgres/upgrade-pause":
 			b.upgradePaused = true

@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -313,6 +314,15 @@ func (p *Core) memberConfig(ctx context.Context, rc *engine.Context, name string
 	if m.Role == "data" {
 		sp.Superuser = credential("postgres")
 		sp.LocalPeerAuth = slices.Contains(rc.AgentConfigCapabilities, agentapi.ConfigCapabilityPostgresLocalPeer)
+		if slices.Contains(rc.AgentConfigCapabilities, agentapi.ConfigCapabilityPostgresEtcdMemberAuthority) {
+			// Until Sync first creates the key, agents keep the legacy protocol.
+			authority, authorityErr := etcdMemberAuthority(ctx, rc, false)
+			if authorityErr == nil {
+				sp.EtcdMemberAuthority = pgspec.EncodeEtcdMemberAuthority(authority.Public().(ed25519.PublicKey))
+			} else if !missing(authorityErr) {
+				return agentapi.MemberConfig{}, authorityErr
+			}
+		}
 		rotation, rotationErr := readAdminRotation(ctx, rc)
 		if rotationErr != nil {
 			return agentapi.MemberConfig{}, rotationErr

@@ -41,6 +41,8 @@ func TestProviderGeneratedCredentialContracts(t *testing.T) {
 			limits := map[string]enginetest.CredentialLimit{
 				"users/postgres": pw, "users/kk_replicator": pw, "users/kk_rewind": pw,
 				"users/kk_monitor": pw, "users/kk_admin": pw, "users/kk_proxy_admin": pw,
+				// Hex Ed25519 seed; it never leaves the control plane.
+				etcdAuthoritySecret: {Min: 64, Max: 64, Alphabet: "0123456789abcdef"},
 			}
 			if tc.topology != "distributed" {
 				limits["users/karakoram-mcp-ro"] = pw

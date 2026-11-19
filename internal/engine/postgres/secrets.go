@@ -71,6 +71,9 @@ func (p *Core) ensureSecrets(ctx context.Context, rc *engine.Context, s *state) 
 			return err
 		}
 	}
+	if _, err := etcdMemberAuthority(ctx, rc, true); err != nil {
+		return err
+	}
 	for _, m := range s.Members {
 		token, err := rc.Secrets.GetAgentToken(ctx, rc.Cluster.Ref(), m.Name)
 		if missing(err) || err == nil && token == nil {

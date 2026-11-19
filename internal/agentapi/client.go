@@ -339,7 +339,7 @@ const ConfigChangeAckHeader = "X-Karakoram-Config-Change-Ack"
 // applied revision. Older control planes ignore the additive query parameter.
 func (c *Client) Config(ctx context.Context, revision string) (MemberConfig, error) {
 	var v MemberConfig
-	path := "/internal/agent/v1/config?capability=" + ConfigCapabilityGaleraListenHost + "&capability=" + ConfigCapabilityMySQLListenHost + "&capability=" + ConfigCapabilityTemporalIPv6 + "&capability=" + ConfigCapabilityPostgresLocalPeer
+	path := "/internal/agent/v1/config?capability=" + ConfigCapabilityGaleraListenHost + "&capability=" + ConfigCapabilityMySQLListenHost + "&capability=" + ConfigCapabilityTemporalIPv6 + "&capability=" + ConfigCapabilityPostgresLocalPeer + "&capability=" + ConfigCapabilityPostgresEtcdMemberAuthority
 	if revision != "" {
 		path += "&revision=" + url.QueryEscape(revision)
 	}

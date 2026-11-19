@@ -102,6 +102,11 @@ func validate(s pgspec.Spec) error {
 			return errors.New("invalid postgres TLS certificate")
 		}
 	}
+	if s.EtcdMemberAuthority != "" {
+		if _, err := pgspec.ParseEtcdMemberAuthority(s.EtcdMemberAuthority); err != nil {
+			return err
+		}
+	}
 	if s.Role == pgspec.RoleProxy {
 		p := s.Proxy
 		if p == nil || !credentials(p.Admin) || !credentials(p.Monitor) || len(p.Servers) > 16 || len(p.Users) > 1000 || strings.ContainsAny(p.Admin.Password, ":;") {

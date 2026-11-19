@@ -39,17 +39,39 @@ type strictEtcd struct {
 	next            int
 	backend         *fakeBackend
 	loseAddResponse bool
+	t               *testing.T
+	rc              *engine.Context
 }
 
 func (e *strictEtcd) serve(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var req pgspec.EtcdMemberRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	e.backend.actions = append(e.backend.actions, req.Op+":"+req.Name+":"+req.MemberID)
+	s, err := load(e.rc.Cluster)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	receiver := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	members := make([]pgspec.EtcdMember, 0, len(e.peers))
+	for _, peer := range e.peers {
+		members = append(members, peer)
+	}
+	req, diagnostic := e.backend.etcdAuth.authorize(e.t, e.rc, s, receiver, raw, members)
+	if diagnostic != "" {
+		w.WriteHeader(http.StatusConflict)
+		json.NewEncoder(w).Encode(agentapi.ErrorResponse{Error: diagnostic})
+		return
+	}
+	target := ""
+	if req.Op == "add-learner" {
+		target = req.Name
+	}
+	e.backend.actions = append(e.backend.actions, req.Op+":"+target+":"+req.MemberID)
 	reject := func() {
 		w.WriteHeader(http.StatusConflict)
 		json.NewEncoder(w).Encode(agentapi.ErrorResponse{Error: "etcdserver: unhealthy cluster"})
@@ -114,6 +136,10 @@ func (e *strictEtcd) serve(w http.ResponseWriter, r *http.Request) {
 	if req.Op == "add-learner" {
 		response.InitialCluster = strings.Join(entries, ",")
 	}
+	if req.Op == "list" {
+		response.Challenge = e.backend.etcdAuth.issue(receiver)
+		response.Membership = pgspec.EtcdMembershipDigest(response.Members)
+	}
 	json.NewEncoder(w).Encode(response)
 }
 
@@ -165,7 +191,7 @@ func newLostReplaceFixture(t *testing.T, encrypted bool) *lostReplaceFixture {
 		t.Fatal("fixture is not a formed three-member HA cluster")
 	}
 	e := &strictEtcd{
-		peers: map[string]pgspec.EtcdMember{}, dead: map[string]bool{}, next: 0x10, backend: base,
+		peers: map[string]pgspec.EtcdMember{}, dead: map[string]bool{}, next: 0x10, backend: base, t: t, rc: rc,
 	}
 	for i, m := range s.data() {
 		if m.Stage != "joined" {
@@ -367,6 +393,10 @@ func TestLostReplaceReplica(t *testing.T) {
 	f.lose(t)
 	f.finish(t)
 	f.assertFinished(t)
+	auth := f.b.etcdAuth
+	if len(auth.rejected) != 0 || len(auth.legacyChanges) != 0 || !slices.Contains(auth.authorized, "remove:demop0:"+f.b.lost) {
+		t.Fatalf("evict-lost removal must be control-plane authorized: authorized=%v rejected=%v legacy=%v", auth.authorized, auth.rejected, auth.legacyChanges)
+	}
 }
 
 func TestLostReplaceEncryptedReplica(t *testing.T) {
@@ -374,6 +404,19 @@ func TestLostReplaceEncryptedReplica(t *testing.T) {
 	f.lose(t)
 	f.finish(t)
 	f.assertFinished(t)
+}
+
+// Lost-member replacement keeps working while member agents predate
+// authorized membership changes.
+func TestLostReplaceReplicaLegacyAgents(t *testing.T) {
+	f := newLostReplaceFixture(t, false)
+	f.b.etcdAuth.legacy = true
+	f.lose(t)
+	f.finish(t)
+	f.assertFinished(t)
+	if !slices.Contains(f.b.etcdAuth.legacyChanges, "remove:demop0") || len(f.b.etcdAuth.authorized) != 0 {
+		t.Fatalf("legacy agents: legacy=%v authorized=%v", f.b.etcdAuth.legacyChanges, f.b.etcdAuth.authorized)
+	}
 }
 
 func TestLostReplaceQuorumGuard(t *testing.T) {

@@ -758,7 +758,7 @@ func (e *Runner) Routes(mux *http.ServeMux, n *agent.Node) {
 					if err = decode(&req); err != nil {
 						return errors.New("invalid etcd member payload")
 					}
-					response, err := etcdMembers(ctx, s, req)
+					response, err := e.etcdMemberAction(ctx, s, req)
 					result = response
 					return err
 				case pgspec.ActionDCSReset:

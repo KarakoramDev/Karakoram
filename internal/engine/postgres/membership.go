@@ -4,6 +4,10 @@ package postgres
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,9 +18,82 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
 
+// etcdAuthoritySecret holds the hex Ed25519 seed authorizing etcd membership
+// changes. Only its public key is published to members.
+const etcdAuthoritySecret = "etcd/member-authority.key"
+
+// etcdMemberAuthority loads the cluster's membership signing key, creating it
+// when create is set.
+func etcdMemberAuthority(ctx context.Context, rc *engine.Context, create bool) (ed25519.PrivateKey, error) {
+	encoded, err := secret(ctx, rc, etcdAuthoritySecret)
+	if missing(err) && create {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		if err := putSecret(ctx, rc, etcdAuthoritySecret, []byte(hex.EncodeToString(key.Seed()))); err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seed, err := hex.DecodeString(string(encoded))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, errors.New("invalid etcd membership authority key")
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// etcdSession is one voter's agent and the membership it listed. Changes go
+// to the same agent, authorized against that listing.
+type etcdSession struct {
+	client *agentapi.Client
+	member string
+	listed pgspec.EtcdMemberResponse
+}
+
+// change sends one membership change naming its complete target. An agent
+// that issued a challenge receives it signed by the membership authority;
+// legacy agents issue none and receive the unchanged legacy request.
+func (v *etcdSession) change(ctx context.Context, rc *engine.Context, s *state, r pgspec.EtcdMemberRequest, out any) error {
+	if v.listed.Challenge != "" {
+		key, err := etcdMemberAuthority(ctx, rc, true)
+		if err != nil {
+			return err
+		}
+		if err := pgspec.SignEtcdMemberRequest(key, rc.Cluster.Name+"-"+s.UID, v.member, v.listed.Challenge, v.listed.Membership, &r); err != nil {
+			return err
+		}
+	}
+	return v.client.Engine(ctx, "postgres", "etcd-member", r, out)
+}
+
+// etcdTarget resolves m's live etcd member by its own peer URL. A recorded ID
+// naming another member's URL is stale and refused rather than guessed.
+func etcdTarget(response pgspec.EtcdMemberResponse, m *member) (*pgspec.EtcdMember, error) {
+	var byURL, byID *pgspec.EtcdMember
+	for i, peer := range response.Members {
+		if slices.Contains(peer.PeerURL, pgspec.EtcdPeerURL(m.Name)) {
+			if byURL != nil {
+				return nil, fmt.Errorf("%w: several etcd members use the peer URL of %s", engine.ErrConflict, m.Name)
+			}
+			byURL = &response.Members[i]
+		}
+		if m.EtcdID != "" && peer.ID == m.EtcdID {
+			byID = &response.Members[i]
+		}
+	}
+	if byID != nil && byID != byURL {
+		return nil, fmt.Errorf("%w: recorded etcd ID of %s identifies a different member", engine.ErrConflict, m.Name)
+	}
+	return byURL, nil
+}
+
 // etcdVoter requires a successful membership RPC, not just a constructed agent
 // client. A replacement's predecessor may be unreachable but still be joined.
-func etcdVoter(ctx context.Context, rc *engine.Context, s *state, exclude string) (*agentapi.Client, pgspec.EtcdMemberResponse, error) {
+func etcdVoter(ctx context.Context, rc *engine.Context, s *state, exclude string) (*etcdSession, pgspec.EtcdMemberResponse, error) {
 	lastErr := engine.ErrUnavailable
 	for _, m := range s.group(0).data() {
 		if m.Name == exclude || m.Removing || m.EtcdLearner || m.Stage != "joined" || s.Replacement != nil && m.Name == s.Replacement.Old {
@@ -35,7 +112,7 @@ func etcdVoter(ctx context.Context, rc *engine.Context, s *state, exclude string
 			lastErr = err
 			continue
 		}
-		return a, response, nil
+		return &etcdSession{client: a, member: m.Name, listed: response}, response, nil
 	}
 	return nil, pgspec.EtcdMemberResponse{}, lastErr
 }
@@ -47,7 +124,7 @@ func (p *Core) addLearner(ctx context.Context, rc *engine.Context, s *state, m *
 	if err != nil {
 		return err
 	}
-	peerURL := "https://" + m.Name + ":2380"
+	peerURL := pgspec.EtcdPeerURL(m.Name)
 	found := false
 	for _, peer := range response.Members {
 		for _, u := range peer.PeerURL {
@@ -76,7 +153,7 @@ func (p *Core) addLearner(ctx context.Context, rc *engine.Context, s *state, m *
 		}
 		response.InitialCluster = strings.Join(initial, ",")
 	} else {
-		if err = a.Engine(ctx, "postgres", "etcd-member", pgspec.EtcdMemberRequest{Op: "add-learner", Name: m.Name, PeerURL: peerURL}, &response); err != nil {
+		if err = a.change(ctx, rc, s, pgspec.EtcdMemberRequest{Op: "add-learner", Name: m.Name, PeerURL: peerURL}, &response); err != nil {
 			return err
 		}
 		for _, peer := range response.Members {
@@ -104,27 +181,20 @@ func (p *Core) promoteLearner(ctx context.Context, rc *engine.Context, s *state,
 	if err != nil {
 		return err
 	}
-	found := false
-	for _, peer := range response.Members {
-		match := peer.ID == m.EtcdID && m.EtcdID != ""
-		for _, peerURL := range peer.PeerURL {
-			match = match || peerURL == "https://"+m.Name+":2380"
-		}
-		if !match {
-			continue
-		}
-		// Recover the authoritative ID from a voter even if a learner's local
-		// status could not report it before this checkpoint was persisted.
-		m.EtcdID = peer.ID
-		found = true
-		if peer.Learner {
-			if err = a.Engine(ctx, "postgres", "etcd-member", pgspec.EtcdMemberRequest{Op: "promote", MemberID: m.EtcdID}, nil); err != nil {
-				return err
-			}
-		}
+	peer, err := etcdTarget(response, m)
+	if err != nil {
+		return err
 	}
-	if !found {
+	if peer == nil {
 		return engine.ErrUnavailable
+	}
+	// Recover the authoritative ID from a voter even if a learner's local
+	// status could not report it before this checkpoint was persisted.
+	m.EtcdID = peer.ID
+	if peer.Learner {
+		if err = a.change(ctx, rc, s, pgspec.EtcdMemberRequest{Op: "promote", Name: m.Name, PeerURL: pgspec.EtcdPeerURL(m.Name), MemberID: peer.ID}, nil); err != nil {
+			return err
+		}
 	}
 	m.EtcdLearner = false
 	s.ConfigVersion++
@@ -141,16 +211,13 @@ func removeEtcdMember(ctx context.Context, rc *engine.Context, s *state, m *memb
 	if err != nil {
 		return err
 	}
-	for _, peer := range response.Members {
-		match := peer.ID == m.EtcdID && m.EtcdID != ""
-		for _, peerURL := range peer.PeerURL {
-			match = match || peerURL == "https://"+m.Name+":2380"
-		}
-		if match {
-			if err := a.Engine(ctx, "postgres", "etcd-member", pgspec.EtcdMemberRequest{Op: "remove", MemberID: peer.ID}, nil); err != nil {
-				return err
-			}
-			break
+	peer, err := etcdTarget(response, m)
+	if err != nil {
+		return err
+	}
+	if peer != nil {
+		if err := a.change(ctx, rc, s, pgspec.EtcdMemberRequest{Op: "remove", Name: m.Name, PeerURL: pgspec.EtcdPeerURL(m.Name), MemberID: peer.ID}, nil); err != nil {
+			return err
 		}
 	}
 	m.EtcdID = ""
@@ -233,23 +300,10 @@ func removeLostEtcdVoter(ctx context.Context, rc *engine.Context, s *state, old 
 	if err != nil {
 		return err
 	}
-	var byURL, byID *pgspec.EtcdMember
-	for i, peer := range response.Members {
-		if slices.Contains(peer.PeerURL, "https://"+old.Name+":2380") {
-			if byURL != nil {
-				return fmt.Errorf("%w: several etcd members use the peer URL of %s", engine.ErrConflict, old.Name)
-			}
-			byURL = &response.Members[i]
-		}
-		if old.EtcdID != "" && peer.ID == old.EtcdID {
-			byID = &response.Members[i]
-		}
+	target, err := etcdTarget(response, old)
+	if err != nil {
+		return err
 	}
-	// A recorded ID naming another member's URL is stale; never guess.
-	if byID != nil && byID != byURL {
-		return fmt.Errorf("%w: recorded etcd ID of %s identifies a different member", engine.ErrConflict, old.Name)
-	}
-	target := byURL
 	var remaining []pgspec.EtcdMember
 	for i, peer := range response.Members {
 		if &response.Members[i] != target && !peer.Learner {
@@ -281,7 +335,7 @@ func removeLostEtcdVoter(ctx context.Context, rc *engine.Context, s *state, old 
 			return fmt.Errorf("%w: removing lost etcd voter %s requires %d healthy remaining voters, verified %d of %d", engine.ErrUnavailable, old.Name, quorum, healthy, len(remaining))
 		}
 	}
-	if err := a.Engine(ctx, "postgres", "etcd-member", pgspec.EtcdMemberRequest{Op: "remove", MemberID: target.ID}, nil); err != nil {
+	if err := a.change(ctx, rc, s, pgspec.EtcdMemberRequest{Op: "remove", Name: old.Name, PeerURL: pgspec.EtcdPeerURL(old.Name), MemberID: target.ID}, nil); err != nil {
 		return err
 	}
 	old.EtcdID = ""

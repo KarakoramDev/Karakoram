@@ -37,6 +37,7 @@ func MemberConfigContentRevision(cfg agentapi.MemberConfig) (string, error) {
 var noticeCapabilities = [...]string{
 	agentapi.ConfigCapabilityGaleraListenHost, agentapi.ConfigCapabilityMySQLListenHost,
 	agentapi.ConfigCapabilityTemporalIPv6, agentapi.ConfigCapabilityPostgresLocalPeer,
+	agentapi.ConfigCapabilityPostgresEtcdMemberAuthority,
 }
 
 // StoredConfigNoticeContent is for providers declaring a storage-only renderer.

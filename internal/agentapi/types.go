@@ -30,6 +30,10 @@ const ConfigCapabilityTemporalIPv6 = "temporal-ipv6"
 // management authentication, including restore across administrator rotations.
 const ConfigCapabilityPostgresLocalPeer = "postgres-local-peer"
 
+// ConfigCapabilityPostgresEtcdMemberAuthority advertises that the agent
+// accepts etcd membership changes only with control-plane authorization.
+const ConfigCapabilityPostgresEtcdMemberAuthority = "postgres-etcd-member-authority"
+
 // MemberConfig is the secret-bearing desired configuration pulled by a node agent.
 type MemberConfig struct {
 	ResolutionTombstones []string `json:"resolutionTombstones,omitempty"`

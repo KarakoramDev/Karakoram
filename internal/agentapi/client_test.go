@@ -74,7 +74,7 @@ func TestPinnedClient(t *testing.T) {
 			if got := r.URL.Query().Get("capability"); got != ConfigCapabilityGaleraListenHost {
 				t.Errorf("first configuration pull capability=%q", got)
 			}
-			if got := r.URL.Query()["capability"]; len(got) != 4 || got[1] != ConfigCapabilityMySQLListenHost || got[2] != ConfigCapabilityTemporalIPv6 || got[3] != ConfigCapabilityPostgresLocalPeer {
+			if got := r.URL.Query()["capability"]; len(got) != 5 || got[1] != ConfigCapabilityMySQLListenHost || got[2] != ConfigCapabilityTemporalIPv6 || got[3] != ConfigCapabilityPostgresLocalPeer || got[4] != ConfigCapabilityPostgresEtcdMemberAuthority {
 				t.Errorf("configuration pull capabilities=%q", got)
 			}
 			w.Write([]byte(`{"role":"mongod-rs","configVersion":7}`))
