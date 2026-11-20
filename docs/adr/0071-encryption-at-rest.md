@@ -90,8 +90,10 @@ member state `KMSKeyNotFound`, counted as Locked, and projected as
 reachability means the configured key is usable, not merely that the HTTP
 endpoint responds. This reuses the existing KMS condition rather than adding
 an overlapping availability condition. Manual-mode polling remains `Locked`
-while awaiting a human; a failed human unlock diagnoses only that attempt and
-does not persist a KMS health result. This avoids retaining an observation that
+while awaiting a human and never contacts the KMS, so `KMSReachable` is
+`Unknown/ManualUnlockPending` meanwhile instead of claiming reachability; a
+failed human unlock diagnoses only that attempt and does not persist a KMS
+health result. This avoids retaining an observation that
 cannot be rechecked without another human-supplied credential. Public
 unlock/restore errors keep HTTP 424 and `kms_error`, naming the configured
 missing Transit key and its KMS provider. Encrypted creation and restore read

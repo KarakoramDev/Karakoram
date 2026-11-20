@@ -29,8 +29,9 @@ func TestObserveEncryptionStates(t *testing.T) {
 		kms    string
 	}{
 		{"unlocked", []string{"Unlocked", "Unlocked"}, "Unlocked", []string{}, "True"},
-		{"locked", []string{"Locked", "KeyMismatch"}, "Locked", []string{"a", "z"}, "True"},
-		{"partial", []string{"Locked", "Unlocked"}, "PartiallyLocked", []string{"z"}, "True"},
+		{"locked", []string{"Locked", "KeyMismatch"}, "Locked", []string{"a", "z"}, "Unknown"},
+		{"partial", []string{"Locked", "Unlocked"}, "PartiallyLocked", []string{"z"}, "Unknown"},
+		{"mismatch", []string{"KeyMismatch", "Unlocked"}, "PartiallyLocked", []string{"z"}, "True"},
 		{"unreachable", []string{"KMSUnreachable", "Unlocked"}, "KMSUnreachable", []string{}, "False"},
 		{"unlocking", []string{"Unlocking", "Unlocked"}, "Unknown", []string{}, "Unknown"},
 	} {
@@ -102,6 +103,50 @@ func TestObserveEncryptionMissingKMSKey(t *testing.T) {
 		if condition.Type == encryption.ConditionKMSReachable && (condition.Status != "True" || condition.Reason != "Reachable") {
 			t.Fatal(condition)
 		}
+	}
+}
+
+// Manual-mode agents waiting for a human never contact the KMS, so a deleted
+// key cannot be observed there; the condition must not claim reachability.
+func TestObserveEncryptionManualLockedKMSUnknown(t *testing.T) {
+	at := time.Unix(100, 0)
+	keys := []domain.KeyringEntry{{ID: "root", ClusterUID: "own", Key: domain.KMSKeyIdentity{Name: "transit/cluster"}}}
+	for _, tc := range []struct {
+		mode, state, status, reason string
+	}{
+		{encryption.ModeManual, encryption.StateLocked, "Unknown", "ManualUnlockPending"},
+		{encryption.ModeManual, encryption.StateUnlocked, "True", "Reachable"},
+		{encryption.ModeManual, encryption.StateKMSKeyNotFound, "False", "KMSKeyNotFound"},
+		{encryption.ModeAutomatic, encryption.StateLocked, "True", "Reachable"},
+	} {
+		t.Run(tc.mode+"/"+tc.state, func(t *testing.T) {
+			c := &domain.Cluster{Spec: domain.ClusterSpec{Encryption: &domain.EncryptionSpec{Mode: tc.mode, KMS: "vault", UID: "own"}}}
+			status := domain.ClusterStatus{Members: []domain.MemberStatus{{Name: "data", Agent: domain.AgentStatus{Healthy: true, Encryption: tc.state}}}}
+			ObserveEncryption(&status, c, keys, at)
+			found := false
+			for _, condition := range status.Conditions {
+				if condition.Type != encryption.ConditionKMSReachable {
+					continue
+				}
+				found = true
+				if condition.Status != tc.status || condition.Reason != tc.reason {
+					t.Fatalf("KMSReachable=%+v", condition)
+				}
+				if tc.reason == "ManualUnlockPending" && (strings.Contains(condition.Message, "No member reports") || !strings.Contains(condition.Message, "unlock")) {
+					t.Fatalf("misleading manual message: %q", condition.Message)
+				}
+			}
+			if !found {
+				t.Fatal("KMSReachable missing")
+			}
+			// Freshness projections must keep the same honest answer.
+			fresh := FreshStatus(status, at)
+			for _, condition := range fresh.Conditions {
+				if condition.Type == encryption.ConditionKMSReachable && (condition.Status != tc.status || condition.Reason != tc.reason) {
+					t.Fatalf("fresh KMSReachable=%+v", condition)
+				}
+			}
+		})
 	}
 }
 

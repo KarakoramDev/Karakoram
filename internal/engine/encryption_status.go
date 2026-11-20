@@ -128,6 +128,7 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 	keyNotFound := false
 	unknown := false
 	unavailable := false
+	awaitingUnlock := false
 	for i := range status.Members {
 		member := &status.Members[i]
 		// A member-reported KMS failure is real whatever its lifecycle;
@@ -162,6 +163,9 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 		case encryption.StateLocked, encryption.StateKeyMismatch, encryption.StateKMSKeyNotFound:
 			locked = append(locked, member.Name)
 		}
+		if member.Agent.Encryption == encryption.StateLocked {
+			awaitingUnlock = true
+		}
 	}
 	slices.Sort(locked)
 	status.Encryption.LockedMembers = locked
@@ -190,6 +194,13 @@ func observeEncryptionMembers(status *domain.ClusterStatus, at time.Time) {
 	kmsCondition := domain.Condition{Type: encryption.ConditionKMSReachable, Status: "True", Reason: "Reachable", Message: "No member reports an unreachable KMS", LastTransitionTime: at}
 	if unknown {
 		kmsCondition.Status, kmsCondition.Reason, kmsCondition.Message = "Unknown", "EncryptionUnknown", "KMS reachability is not established for every data member"
+	}
+	// A manual-mode agent waiting for a human never contacts the KMS, and the
+	// control plane has no credential it may use to probe it: nothing
+	// establishes reachability (or a missing key) until a human unlock does.
+	if status.Encryption.Mode == encryption.ModeManual && awaitingUnlock && !unknown {
+		kmsCondition.Status, kmsCondition.Reason = "Unknown", "ManualUnlockPending"
+		kmsCondition.Message = "Manual mode: locked members wait for a human unlock and do not contact the KMS; the unlock response reports KMS and missing-key errors"
 	}
 	if !kmsReachable {
 		kmsCondition.Status, kmsCondition.Reason, kmsCondition.Message = "False", "KMSUnreachable", "A member cannot reach the KMS"
