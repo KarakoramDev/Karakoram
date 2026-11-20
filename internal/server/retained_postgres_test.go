@@ -125,6 +125,38 @@ func TestRetainedPostgresProvenanceFailsClosed(t *testing.T) {
 	}
 }
 
+func TestEncryptedRetainedPostgresDeletionRefusesBeforeMark(t *testing.T) {
+	for _, initial := range []domain.Phase{domain.PhaseSucceeded, domain.PhaseDeleting} {
+		t.Run(string(initial), func(t *testing.T) {
+			s, _, token := testServer(t)
+			if err := s.Registry.Register(postgres.New(postgres.Options{Store: s.Store})); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			if err := s.Store.CreateBackupStorage(ctx, &domain.BackupStorage{Name: "archive", Type: "s3"}); err != nil {
+				t.Fatal(err)
+			}
+			b := &domain.Backup{Name: "saved", Cluster: "gone", Provider: "postgres", Type: "full", Storage: "archive", Phase: initial, EncryptionEntry: "key-entry", SourceVersion: "17.11.1", SourceTopology: domain.Topology{Type: "single"}, RecoveryIdentity: "sealed", Postgres: &domain.PostgresBackup{Repository: "archive/old/g0", Label: "20260101-010101F"}}
+			if err := s.Store.CreateBackup(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				w := call(s, "DELETE", "/api/v1/clusters/gone/backups/saved", "", token)
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "encrypted retained or retired backup sets cannot be deleted individually; delete the whole repository instead") || !strings.Contains(w.Body.String(), `"reason":"invalid_state"`) {
+					t.Fatal(w.Code, w.Body.String())
+				}
+				got, err := s.Store.GetBackup(ctx, domain.ClusterRef{Name: b.Cluster}, b.Name)
+				if err != nil || got.Phase != initial || got.EncryptionEntry != b.EncryptionEntry {
+					t.Fatal("refusal changed backup inventory", got, err)
+				}
+				if r := s.retainedRestoreSource(ctx, domain.ClusterRef{Name: b.Cluster}, b.Name); (r == nil) != (initial == domain.PhaseSucceeded) {
+					t.Fatal("refusal changed restoreability or repaired legacy intent", r)
+				}
+			}
+		})
+	}
+}
+
 func TestIncompleteRetainedPostgresDeletionRefusesBeforeMark(t *testing.T) {
 	s, _, token := testServer(t)
 	if err := s.Registry.Register(postgres.New(postgres.Options{Store: s.Store})); err != nil {

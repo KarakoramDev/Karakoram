@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/KarakoramDev/Karakoram/internal/backupstorage"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
 )
@@ -33,6 +34,7 @@ func TestRetainedDeletionPreflightRefusals(t *testing.T) {
 		backup  domain.Backup
 		refused bool
 	}{
+		{"encrypted-full", with(func(b *domain.Backup) { b.EncryptionEntry = "key" }), true},
 		{"incomplete", domain.Backup{Cluster: "gone", Storage: "archive", Postgres: &domain.PostgresBackup{Repository: set.Repository}}, true},
 		{"missing-provenance", domain.Backup{}, true},
 		{"malformed-label", with(func(b *domain.Backup) { b.Postgres.Label = "full" }), true},
@@ -43,6 +45,7 @@ func TestRetainedDeletionPreflightRefusals(t *testing.T) {
 		{"unencrypted-full", valid, false},
 		{"citus-full", citus("prefix/postgres/default/gone-0001/g1"), false},
 		{"citus-point", domain.Backup{Trigger: "pitr", Postgres: &domain.PostgresBackup{Groups: []domain.PostgresBackupGroup{{Group: 0}}}}, false},
+		{"encrypted-citus-point", domain.Backup{EncryptionEntry: "key", Trigger: "pitr", Postgres: &domain.PostgresBackup{Groups: []domain.PostgresBackupGroup{{Group: 0}}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := p.ValidateRetainedBackupDeletion(t.Context(), storage, tc.backup)
@@ -56,6 +59,9 @@ func TestRetainedDeletionPreflightRefusals(t *testing.T) {
 			var resource *domain.ResourceError
 			if !errors.As(err, &refusal) || !errors.As(err, &resource) || !errors.Is(err, engine.ErrConflict) {
 				t.Fatal("deterministic refusal lost its contract", err)
+			}
+			if tc.backup.EncryptionEntry != "" && resource.Message != backupstorage.ErrEncryptedPostgresSetDeletion.Error() {
+				t.Fatal("documented encrypted refusal changed", resource.Message)
 			}
 			// Rejection must precede all storage access and mutation in the
 			// deleter too: this storage has no endpoint or credentials.

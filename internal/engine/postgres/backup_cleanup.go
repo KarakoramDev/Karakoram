@@ -48,6 +48,11 @@ func (p *Core) ValidateRetainedBackupDeletion(_ context.Context, storage domain.
 }
 
 func retainedBackupDeletionRefusal(storage domain.BackupStorage, b domain.Backup) error {
+	if b.EncryptionEntry != "" && b.Trigger != "pitr" {
+		return &engine.RetainedBackupDeletionRefusal{
+			Err: &domain.ResourceError{Resource: "backup", Name: b.Name, Reason: domain.ReasonInvalidState, State: string(b.Phase), Err: engine.ErrConflict, Message: backupstorage.ErrEncryptedPostgresSetDeletion.Error()},
+		}
+	}
 	// Citus PITR points are logical markers, not pgBackRest backup sets.
 	if b.Trigger == "pitr" && b.Postgres != nil && len(b.Postgres.Groups) > 0 {
 		return nil
@@ -80,9 +85,6 @@ func retainedBackupDeletionRefusal(storage domain.BackupStorage, b domain.Backup
 }
 
 func deleteRetiredBackup(ctx context.Context, storage domain.BackupStorage, b domain.Backup, store engine.ClusterStore, secretStore engine.SecretStore) error {
-	if b.EncryptionEntry != "" && b.Trigger != "pitr" {
-		return fmt.Errorf("%w: %v", engine.ErrConflict, backupstorage.ErrEncryptedPostgresSetDeletion)
-	}
 	if err := retainedBackupDeletionRefusal(storage, b); err != nil {
 		return err
 	}
