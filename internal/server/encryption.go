@@ -41,7 +41,10 @@ type encryptionState struct {
 func newEncryptionState() *encryptionState {
 	return &encryptionState{pending: make(map[string][]agentapi.EncryptionDelegation), polls: make(map[string]time.Time), sessions: make(map[string]string)}
 }
-func kmsFailure(err error) response {
+
+// kmsFailure maps a KMS error to a public response. provider names the KMS
+// provider whose configured key a missing-key response identifies, if known.
+func kmsFailure(provider string, err error) response {
 	// This is a failed KMS dependency, not failed API authentication or ingress.
 	// Keep diagnostics on a non-5xx response so ingress preserves the JSON body.
 	switch {
@@ -54,6 +57,9 @@ func kmsFailure(err error) response {
 		var missing *kms.KeyNotFoundError
 		if errors.As(err, &missing) && missing.Name != "" {
 			message += ": " + missing.Name
+		}
+		if provider != "" {
+			message += " (KMS provider " + provider + ")"
 		}
 		return fail(http.StatusFailedDependency, "kms_error", message)
 	case errors.Is(err, kms.ErrInvalidConfig), errors.Is(err, kms.ErrUnsupported):
@@ -68,7 +74,7 @@ func kmsAgentFailure(err error) response {
 	if errors.Is(err, kms.ErrKeyNotFound) {
 		return fail(http.StatusFailedDependency, agentapi.EncryptionErrKMSKeyNotFound, "Configured KMS key not found")
 	}
-	return kmsFailure(err)
+	return kmsFailure("", err)
 }
 func openKMS(ctx context.Context, p *domain.KMSProvider, credential []byte) (kms.Keystore, error) {
 	plugin, ok := kms.Lookup(p.Type)
@@ -233,7 +239,7 @@ func (s *Server) kmsProvider(ctx context.Context, name string, in input) respons
 			return s.failure(err)
 		}
 		if probeErr != nil {
-			return kmsFailure(probeErr)
+			return kmsFailure(p.Name, probeErr)
 		}
 		p.Key, p.VerifiedAt, p.VerifyError = key, &at, ""
 		return ok(struct {
@@ -332,9 +338,15 @@ func (s *Server) encryptionAdmission(ctx context.Context, p engine.Provider, c *
 	}
 	ks, err := openKMS(ctx, provider, credential)
 	if err != nil {
-		return reject(kmsFailure(err))
+		return reject(kmsFailure(provider.Name, err))
 	}
 	defer ks.Close()
+	// Read the key before wrapping: Transit encrypt may upsert a deleted key,
+	// or refuse that upsert as a denial, and neither names the missing key.
+	identity, err := ks.Identity(ctx)
+	if err != nil {
+		return reject(kmsFailure(provider.Name, err))
+	}
 	uid := make([]byte, 16)
 	if _, err = rand.Read(uid); err != nil {
 		return reject(s.failure(err))
@@ -348,19 +360,15 @@ func (s *Server) encryptionAdmission(ctx context.Context, p engine.Provider, c *
 	defer encryption.Zero(crk)
 	wrapped, err := ks.Wrap(ctx, crk, encryption.WrapAAD(spec.UID, entryID))
 	if err != nil {
-		return reject(kmsFailure(err))
+		return reject(kmsFailure(provider.Name, err))
 	}
 	unwrapped, err := ks.Unwrap(ctx, wrapped, encryption.WrapAAD(spec.UID, entryID))
 	defer encryption.Zero(unwrapped)
 	if err != nil {
-		return reject(kmsFailure(err))
+		return reject(kmsFailure(provider.Name, err))
 	}
 	if !bytes.Equal(crk, unwrapped) {
-		return reject(kmsFailure(kms.ErrKeyMismatch))
-	}
-	identity, err := ks.Identity(ctx)
-	if err != nil {
-		return reject(kmsFailure(err))
+		return reject(kmsFailure(provider.Name, kms.ErrKeyMismatch))
 	}
 	at := time.Now().UTC()
 	spec.AcknowledgedBy, spec.AcknowledgedAt = store.Actor(ctx), &at
@@ -479,7 +487,7 @@ func (s *Server) clusterEncryption(ctx context.Context, name string, in input) r
 	encryption.Zero(provider.Credential)
 	ks, err := openKMS(ctx, provider, credential)
 	if err != nil {
-		return kmsFailure(err)
+		return kmsFailure(provider.Name, err)
 	}
 	defer ks.Close()
 	entries, err := s.Store.ListKeyring(ctx, c.Spec.Encryption.UID)
@@ -503,7 +511,7 @@ func (s *Server) clusterEncryption(ctx context.Context, name string, in input) r
 		for _, entry := range entries {
 			delegation, err := ks.Delegate(ctx, entry.Wrapped, encryption.WrapAAD(entry.ClusterUID, entry.ID), time.Duration(ttl)*time.Second)
 			if err != nil {
-				return kmsFailure(err)
+				return kmsFailure(provider.Name, err)
 			}
 			if delegation.ExpiresAt.Before(expiry) {
 				expiry = delegation.ExpiresAt

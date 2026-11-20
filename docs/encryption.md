@@ -274,8 +274,10 @@ count as Locked and cannot start their databases. `KMSReachable=False` with reas
 In **manual mode**, agents waiting for a human remain `Locked`; their polling
 does not probe KMS health, so `KMSReachable` does not diagnose a failed human
 unlock. The unlock response is the diagnostic for that attempt.
-Unlock and restore return HTTP 424 with the existing `kms_error` code and a
-key-not-found message naming the configured Transit key. No credentials or raw
+Unlock and restore (a new encrypted cluster from a backup or clone) return HTTP
+424 with the existing `kms_error` code and a key-not-found message naming the
+configured Transit key and its KMS provider, for example `Configured KMS key not
+found: transit/orders (KMS provider vault-prod)`. No credentials or raw
 KMS diagnostics are exposed. Already-unlocked members retain their in-memory
 keys; deleting a Transit key does not immediately stop a running database.
 

@@ -94,7 +94,9 @@ while awaiting a human; a failed human unlock diagnoses only that attempt and
 does not persist a KMS health result. This avoids retaining an observation that
 cannot be rechecked without another human-supplied credential. Public
 unlock/restore errors keep HTTP 424 and `kms_error`, naming the configured
-missing Transit key; the private agent protocol carries the distinct
+missing Transit key and its KMS provider. Encrypted creation and restore read
+the key identity before wrapping, so a deleted key is not misreported as a
+denied implicit Transit key creation. The private agent protocol carries the distinct
 classification in automatic mode. Raw KMS diagnostics and credentials are never
 surfaced.
 

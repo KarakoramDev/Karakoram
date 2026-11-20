@@ -38,9 +38,16 @@ func (encryptionTestKeystore) Close() error { return nil }
 var encryptionTestWrapKey = bytes.Repeat([]byte{19}, 32)
 
 func (k encryptionTestKeystore) Identity(context.Context) (kms.KeyIdentity, error) {
+	if k.behavior == "deleted-key" {
+		return kms.KeyIdentity{}, fmt.Errorf("sensitive-upstream: %w", &kms.KeyNotFoundError{Name: "test/key"})
+	}
 	return kms.KeyIdentity{Name: "test/key", Version: 2, Rotatable: true}, nil
 }
 func (k encryptionTestKeystore) Wrap(_ context.Context, plain, aad []byte) ([]byte, error) {
+	if k.behavior == "deleted-key" {
+		// Transit refuses the implicit upsert of a deleted key as a denial.
+		return nil, fmt.Errorf("sensitive-upstream: %w", kms.ErrDenied)
+	}
 	return encryption.SealRecord(encryptionTestWrapKey, plain, aad)
 }
 func (k encryptionTestKeystore) Unwrap(_ context.Context, wrapped, aad []byte) ([]byte, error) {
@@ -76,6 +83,9 @@ func init() {
 		}
 		if string(credential) == "missing-key-input" {
 			return nil, fmt.Errorf("sensitive-upstream: %w", &kms.KeyNotFoundError{Name: "test/key"})
+		}
+		if string(credential) == "deleted-key-input" {
+			return encryptionTestKeystore{behavior: "deleted-key"}, nil
 		}
 		var cfg struct {
 			Behavior string `json:"behavior"`
@@ -133,7 +143,7 @@ func TestKMSFailureResponse(t *testing.T) {
 	} {
 		t.Run(tc.err.Error(), func(t *testing.T) {
 			w := httptest.NewRecorder()
-			if err := kmsFailure(tc.err).write(w); err != nil {
+			if err := kmsFailure("", tc.err).write(w); err != nil {
 				t.Fatal(err)
 			}
 			var body api.Error
@@ -272,7 +282,7 @@ func TestEncryptionManualUnlockAndKV(t *testing.T) {
 	// A failed manual request diagnoses the key to the human; it does not
 	// turn the agents' credential-free waiting polls into KMS health probes.
 	missing := call(s, "POST", "/api/v1/clusters/encrypted/unlock", `{"credential":"missing-key-input"}`, token)
-	if missing.Code != http.StatusFailedDependency || !strings.Contains(missing.Body.String(), `"code":"kms_error"`) || !strings.Contains(missing.Body.String(), "key not found: test/key") || strings.Contains(missing.Body.String(), "sensitive-upstream") || strings.Contains(missing.Body.String(), "missing-key-input") {
+	if missing.Code != http.StatusFailedDependency || !strings.Contains(missing.Body.String(), `"code":"kms_error"`) || !strings.Contains(missing.Body.String(), "key not found: test/key (KMS provider test-kms)") || strings.Contains(missing.Body.String(), "sensitive-upstream") || strings.Contains(missing.Body.String(), "missing-key-input") {
 		t.Fatalf("manual missing key response: %d %s", missing.Code, missing.Body.String())
 	}
 	s.encryptionState.Lock()
@@ -407,6 +417,42 @@ func TestEncryptionRestoreAdmission(t *testing.T) {
 				t.Fatalf("failure=%+v", failure)
 			}
 		})
+	}
+}
+
+// A restore into a new manual-mode cluster after the Transit key was deleted
+// must name the missing key like unlock does, not report a generic denial
+// from the encrypt call's implicit key upsert.
+func TestEncryptionRestoreNamesMissingKMSKey(t *testing.T) {
+	s, _ := newEncryptionServer(t)
+	createTestKMS(t, s, "", "")
+	source := &domain.Cluster{Namespace: "default", Name: "source", Spec: domain.ClusterSpec{Provider: "fake", Encryption: &domain.EncryptionSpec{Mode: "manual", KMS: "test-kms", UID: "source-owner"}}}
+	entry := domain.KeyringEntry{ID: "source-owner-1", Owner: "source-owner", ClusterUID: "source-owner", KMS: "test-kms", Key: domain.KMSKeyIdentity{Name: "test/key", Version: 1}, Wrapped: []byte("wrapped"), KCV: "0011223344556677", CreatedAt: time.Now()}
+	if err := s.Store.CreateCluster(store.WithEncryptionCreate(t.Context(), []domain.KeyringEntry{entry}, ""), source); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.CreateBackup(t.Context(), &domain.Backup{Name: "snapshot", Namespace: "default", Cluster: "source", Type: "physical", EncryptionEntry: "source-owner-1"}); err != nil {
+		t.Fatal(err)
+	}
+	target := &domain.Cluster{Name: "target", Namespace: "default", Spec: domain.ClusterSpec{Provider: "fake", DataSource: &domain.DataSource{Namespace: "default", Cluster: "source", Backup: "snapshot"},
+		Encryption: &domain.EncryptionSpec{Mode: "manual", KMS: "test-kms", AcknowledgeDataLoss: true, Credential: []byte("deleted-key-input")}}}
+	_, failure := s.encryptionAdmission(t.Context(), &encryptionTestProvider{}, target, false)
+	if failure == nil {
+		t.Fatal("restore admitted with a deleted KMS key")
+	}
+	w := httptest.NewRecorder()
+	if err := failure.write(w); err != nil {
+		t.Fatal(err)
+	}
+	var body api.Error
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusFailedDependency || body.Code != "kms_error" || body.Message != "Configured KMS key not found: test/key (KMS provider test-kms)" {
+		t.Fatalf("restore missing key response: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "sensitive-upstream") || strings.Contains(w.Body.String(), "deleted-key-input") {
+		t.Fatalf("restore response leaked: %s", w.Body.String())
 	}
 }
 
