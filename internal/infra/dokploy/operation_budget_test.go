@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,19 +70,312 @@ func operationBudgetRecoveryRead() bool {
 	}
 }
 
+type operationBudgetMemoVersion struct {
+	epoch  uint64
+	steady bool
+}
+
+type operationBudgetMemoVersions map[string]map[operationBudgetMemoVersion]bool
+
+func (facts operationBudgetMemoVersions) budget(base int) int {
+	for _, versions := range facts {
+		base += max(0, len(versions)-1)
+	}
+	return base
+}
+
+// Capture active memo keys when a GET is issued, before cancellation can remove
+// them. Epoch changes and fresh-authorization class switches require new reads.
+// Ignore completed inherited entries: unused keys grant no spare capacity.
+func operationBudgetCaptureMemoVersions[T any](ctx context.Context, backend *Backend, kind string, facts operationBudgetMemoVersions) {
+	for _, cache := range []*sync.Map{infra.ObservationCache(ctx), infra.PassObservationCache(ctx)} {
+		if cache == nil {
+			continue
+		}
+		cache.Range(func(raw, value any) bool {
+			key, ok := raw.(observationKey)
+			if !ok || key.backend != backend || key.kind != kind {
+				return true
+			}
+			call := value.(*observationCall[T])
+			select {
+			case <-call.done:
+			default:
+				versions := facts[key.name]
+				if versions == nil {
+					versions = make(map[operationBudgetMemoVersion]bool)
+					facts[key.name] = versions
+				}
+				versions[operationBudgetMemoVersion{key.epoch, key.steady}] = true
+			}
+			return true
+		})
+	}
+}
+
+func TestOperationBudgetStableNodeExtraGET(t *testing.T) {
+	f := newFakeAPI(t)
+	b := fakeBackend(t, f, nil)
+	cache := new(sync.Map)
+	ctx := infra.WithObservationCache(infra.ObservationContext(t.Context()), cache)
+	keys := make(operationBudgetMemoVersions)
+	transport := b.c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	b.c.http.Transport = clientRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/cluster.getNodes" {
+			operationBudgetCaptureMemoVersions[[]node](r.Context(), b, "nodes", keys)
+		}
+		return transport.RoundTrip(r)
+	})
+	before := fakeCalls(f, "cluster.getNodes")
+	for range 2 {
+		if _, err := b.nodes(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var extra []node
+	if err := b.c.get(ctx, "cluster.getNodes", nil, &extra); err != nil {
+		t.Fatal(err)
+	}
+	got, limit := fakeCalls(f, "cluster.getNodes")-before, keys.budget(1)
+	if got != 2 || limit != 1 || got <= limit {
+		t.Fatalf("stable-epoch extra GET escaped the bound: reads=%d limit=%d", got, limit)
+	}
+	t.Logf("stable-epoch extra GET rejected: %d > %d", got, limit)
+}
+
+func TestOperationBudgetNodeGenerations(t *testing.T) {
+	f := newFakeAPI(t)
+	b := fakeBackend(t, f, nil)
+	importFake(t, b, runtimeSpec("runtime", ""))
+	deployFake(t, b, "runtime", "")
+	cache := new(sync.Map)
+	ctx := infra.WithObservationCache(infra.ObservationContext(t.Context()), cache)
+	keys := make(operationBudgetMemoVersions)
+	var reads atomic.Int32
+	transport := b.c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	b.c.http.Transport = clientRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/cluster.getNodes" && infra.ObservationCache(r.Context()) == cache {
+			reads.Add(1)
+			operationBudgetCaptureMemoVersions[[]node](r.Context(), b, "nodes", keys)
+		}
+		return transport.RoundTrip(r)
+	})
+	read := func() {
+		t.Helper()
+		if _, err := b.nodes(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	read()
+	if got, limit := int(reads.Load()), keys.budget(1); got != 1 || limit != 1 {
+		t.Fatalf("stable memo: reads=%d limit=%d, want 1/1", got, limit)
+	}
+	other := fakeBackend(t, f, nil)
+	op, err := other.SetContainerCount(t.Context(), "runtime", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitFake(t, other, op)
+	read()
+	if got, limit := int(reads.Load()), keys.budget(1); got != 2 || limit != 2 {
+		t.Fatalf("mutation refresh: reads=%d limit=%d, want 2/2", got, limit)
+	}
+	var extra []node
+	if err := b.c.get(ctx, "cluster.getNodes", nil, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if got, limit := int(reads.Load()), keys.budget(1); got != 3 || got <= limit {
+		t.Fatalf("extra GET escaped the bound: reads=%d limit=%d", got, limit)
+	}
+}
+
+func TestOperationBudgetNodeGenerationSurvivesCancellation(t *testing.T) {
+	f := newFakeAPI(t)
+	b := fakeBackend(t, f, nil)
+	cache := new(sync.Map)
+	root := infra.WithObservationCache(infra.ObservationContext(t.Context()), cache)
+	ctx, cancel := context.WithCancel(root)
+	defer cancel()
+	keys := make(operationBudgetMemoVersions)
+	transport := b.c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	b.c.http.Transport = clientRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/cluster.getNodes" {
+			operationBudgetCaptureMemoVersions[[]node](r.Context(), b, "nodes", keys)
+		}
+		response, err := transport.RoundTrip(r)
+		cancel()
+		return response, err
+	})
+	if _, err := b.nodes(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled node observation: %v", err)
+	}
+	cache.Range(func(raw, _ any) bool {
+		if key, ok := raw.(observationKey); ok && key.backend == b && key.kind == "nodes" {
+			t.Error("canceled observation retained its memo entry")
+		}
+		return true
+	})
+	if got, limit := fakeCalls(f, "cluster.getNodes"), keys.budget(1); got != 1 || limit != 1 {
+		t.Fatalf("issued GET lost its generation: reads=%d limit=%d", got, limit)
+	}
+	var extra []node
+	if err := b.c.get(root, "cluster.getNodes", nil, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if got, limit := fakeCalls(f, "cluster.getNodes"), keys.budget(1); got != 2 || got <= limit {
+		t.Fatalf("extra GET after canceled memo escaped: reads=%d limit=%d", got, limit)
+	}
+}
+
+func TestOperationBudgetEnvironmentRefresh(t *testing.T) {
+	f := newFakeAPI(t)
+	b := fakeBackend(t, f, nil)
+	cache := new(sync.Map)
+	ctx := infra.WithObservationCache(infra.ObservationContext(t.Context()), cache)
+	keys := make(operationBudgetMemoVersions)
+	transport := b.c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	b.c.http.Transport = clientRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/environment.one" {
+			operationBudgetCaptureMemoVersions[environment](r.Context(), b, "environment", keys)
+		}
+		return transport.RoundTrip(r)
+	})
+	if _, err := b.environment(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var extra environment
+	for range 2 { // Fill the existing three-read baseline; no new memo capacity.
+		if err := b.c.get(ctx, "environment.one", map[string]string{"environmentId": b.target.ID}, &extra); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.c.snapshot.Invalidate()
+	if _, err := b.environment(ctx); err != nil {
+		t.Fatal(err)
+	}
+	limit := keys.budget(3)
+	if got := fakeCalls(f, "environment.one"); got != 4 || limit != 4 {
+		t.Fatalf("real environment refresh: reads=%d limit=%d, want 4/4", got, limit)
+	}
+	if err := b.c.get(ctx, "environment.one", map[string]string{"environmentId": b.target.ID}, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if got := fakeCalls(f, "environment.one"); got != 5 || got <= limit || len(keys[""]) != 2 {
+		t.Fatalf("same-epoch environment extra GET escaped: reads=%d limit=%d epochs=%d", got, limit, len(keys[""]))
+	}
+	t.Logf("environment refresh accepted at 4/4; same-epoch extra GET rejected: 5 > %d", limit)
+}
+
+func TestOperationBudgetFreshAuthorizationVersion(t *testing.T) {
+	f := newFakeAPI(t)
+	b := fakeBackend(t, f, nil)
+	op := importFake(t, b, runtimeSpec("runtime", ""))
+	id := op.Services["runtime"]
+	b.c.snapshot.Invalidate()
+	if !b.c.snapshot.EnsureListing(t.Context()) {
+		t.Fatal("listing baseline failed")
+	}
+	cache := new(sync.Map)
+	ctx := infra.WithObservationCache(infra.ObservationContext(t.Context()), cache)
+	facts := make(operationBudgetMemoVersions)
+	transport := b.c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	b.c.http.Transport = clientRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/application.one" {
+			operationBudgetCaptureMemoVersions[application](r.Context(), b, "application-record", facts)
+		}
+		return transport.RoundTrip(r)
+	})
+	before := fakeCalls(f, "application.one")
+	epoch, _, _ := b.c.snapshot.ConfigGeneration()
+	if _, err := b.applicationRecord(infra.WithSteadyObservation(ctx), id); err != nil {
+		t.Fatal(err)
+	}
+	fresh := infra.WithFreshTaskInventory(ctx)
+	for range 2 {
+		if _, err := b.applicationRecord(fresh, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, _, _ := b.c.snapshot.ConfigGeneration()
+	if got, limit := fakeCalls(f, "application.one")-before, facts.budget(1); got != 2 || limit != 2 || after != epoch {
+		t.Fatalf("fresh authorization must not use a snapshot fact: reads=%d limit=%d epoch=%d->%d", got, limit, epoch, after)
+	}
+	var extra application
+	if err := b.c.get(fresh, "application.one", map[string]string{"applicationId": id}, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if got, limit := fakeCalls(f, "application.one")-before, facts.budget(1); got != 3 || got <= limit || len(facts[id]) != 2 {
+		t.Fatalf("same-version extra GET escaped: reads=%d limit=%d versions=%v", got, limit, facts)
+	}
+}
+
+func TestOperationBudgetMemoEpochsSeparateFacts(t *testing.T) {
+	f := newFakeAPI(t)
+	b := fakeBackend(t, f, nil)
+	op := importFake(t, b, volumeSpec("first"), volumeSpec("second"))
+	first, second := op.Services["first"], op.Services["second"]
+	cache := new(sync.Map)
+	ctx := infra.WithObservationCache(infra.ObservationContext(t.Context()), cache)
+	facts := make(operationBudgetMemoVersions)
+	transport := b.c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	b.c.http.Transport = clientRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/application.one" {
+			operationBudgetCaptureMemoVersions[application](r.Context(), b, "application-record", facts)
+		}
+		return transport.RoundTrip(r)
+	})
+	before := fakeCalls(f, "application.one")
+	read := func(id string) {
+		t.Helper()
+		if _, err := b.applicationRecord(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(first)
+	read(second)
+	read(first)
+	if got, limit := fakeCalls(f, "application.one")-before, facts.budget(2); got != 2 || limit != 2 {
+		t.Fatalf("distinct facts granted refresh capacity: reads=%d limit=%d", got, limit)
+	}
+	b.c.snapshot.Invalidate()
+	read(first)
+	if got, limit := fakeCalls(f, "application.one")-before, facts.budget(2); got != 3 || limit != 3 {
+		t.Fatalf("one fact's new epoch must add exactly one read: reads=%d limit=%d", got, limit)
+	}
+	var extra application
+	if err := b.c.get(ctx, "application.one", map[string]string{"applicationId": second}, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if got, limit := fakeCalls(f, "application.one")-before, facts.budget(2); got != 4 || got <= limit || len(facts[first]) != 2 || len(facts[second]) != 1 {
+		t.Fatalf("extra GET borrowed another fact's epoch: reads=%d limit=%d epochs=%v", got, limit, facts)
+	}
+}
+
 // Exercise the real worker, queue, provider and backend; only platform task
 // progression and native agent responses are simulated. Holding a rollout for a
 // fixed interval detects repeated pending sweeps, not just backend call cost.
 // Attribute observation GETs by the attempt-local cache, which is shared by
 // concurrent member probes but never reused by a later sweep.
 func TestManagerOperationRequestBudget(t *testing.T) {
-	// Quarantined on the v0.4.10/v0.4.11 release line. This test measures request
-	// efficiency (platform reads per observation sweep), not correctness, and its
-	// per-sweep accounting is timing-dependent under load: a slow sweep can
-	// legitimately reread a fact after a snapshot epoch change and exceed a fixed
-	// per-endpoint budget. Backlog item for v0.4.12: restore it with per-fact,
-	// per-epoch and read-class accounting.
-	t.Skip("request-efficiency budget is timing-dependent under load; restored in v0.4.12")
 	const hold = 20 * time.Second
 	// A sweep can include native connection authorization and reloads, so task
 	// and config reads include those costs. Bound descriptive inventory reads
@@ -231,6 +526,7 @@ func TestManagerOperationRequestBudget(t *testing.T) {
 			f.mu.Unlock()
 			var sweepsMu sync.Mutex
 			sweeps := make(map[*sync.Map]map[string]int)
+			memoVersions := make(map[*sync.Map]map[string]operationBudgetMemoVersions)
 			receipts := make(map[*sync.Map]map[string]operationBudgetReceipt)
 			recoveries := make(map[context.Context]*operationBudgetRecovery)
 			uncached := make(map[operationBudgetUnit]map[string]int)
@@ -267,6 +563,34 @@ func TestManagerOperationRequestBudget(t *testing.T) {
 							}
 						}
 						sweeps[cache][endpoint]++
+						if _, bounded := scenario.budget[endpoint]; bounded {
+							if memoVersions[cache] == nil {
+								memoVersions[cache] = make(map[string]operationBudgetMemoVersions)
+							}
+							facts := memoVersions[cache][endpoint]
+							if facts == nil {
+								facts = make(operationBudgetMemoVersions)
+								memoVersions[cache][endpoint] = facts
+							}
+							switch endpoint {
+							case "environment.one":
+								operationBudgetCaptureMemoVersions[environment](r.Context(), b, "environment", facts)
+							case "application.one":
+								operationBudgetCaptureMemoVersions[application](r.Context(), b, "application-record", facts)
+							case "cluster.getNodes":
+								operationBudgetCaptureMemoVersions[[]node](r.Context(), b, "nodes", facts)
+							case "swarm.getNodeApps":
+								operationBudgetCaptureMemoVersions[[]swarmSummary](r.Context(), b, "services", facts)
+							case "docker.getConfig":
+								operationBudgetCaptureMemoVersions[*swarmService](r.Context(), b, "service-inspection", facts)
+							case "deployment.all":
+								operationBudgetCaptureMemoVersions[[]deploymentRecord](r.Context(), b, "deployments", facts)
+							case "docker.getServiceContainersByAppName":
+								if !infra.FreshTaskInventory(r.Context()) {
+									operationBudgetCaptureMemoVersions[[]task](r.Context(), b, "tasks", facts)
+								}
+							}
+						}
 					} else {
 						if pass == nil {
 							pass, _ = r.Context().Value(operationBudgetRequestKey{}).(*sync.Map)
@@ -341,6 +665,7 @@ func TestManagerOperationRequestBudget(t *testing.T) {
 			counts := countProviderGETs(f)
 			sweepsMu.Lock()
 			clear(sweeps)
+			clear(memoVersions)
 			clear(uncached)
 			clear(uncachedCallers)
 			clear(receipts)
@@ -451,12 +776,18 @@ func TestManagerOperationRequestBudget(t *testing.T) {
 			}
 			histogram := make(map[int]int)
 			peak := make(map[string]int)
-			for _, endpoints := range sweeps {
+			for cache, endpoints := range sweeps {
 				histogram[requestTotal(endpoints)]++
 				for endpoint, n := range endpoints {
 					peak[endpoint] = max(peak[endpoint], n)
-					if n > scenario.budget[endpoint] {
-						t.Errorf("sweep GET %s=%d exceeds %d (sweep GETs=%d endpoints=%v)", endpoint, n, scenario.budget[endpoint], requestTotal(endpoints), endpoints)
+					base := scenario.budget[endpoint]
+					facts := memoVersions[cache][endpoint]
+					limit := facts.budget(base)
+					if n > base {
+						t.Logf("sweep memo versions: GET %s=%d base=%d limit=%d facts=%v", endpoint, n, base, limit, facts)
+					}
+					if n > limit {
+						t.Errorf("sweep GET %s=%d exceeds %d (sweep GETs=%d endpoints=%v)", endpoint, n, limit, requestTotal(endpoints), endpoints)
 					}
 				}
 			}

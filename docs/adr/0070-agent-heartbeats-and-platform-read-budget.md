@@ -422,8 +422,14 @@ platform completion SLO, and must not be directly divided into the historical
 
 The operation-wide totals above depended on how many timer-driven observation
 sweeps fired during the hold, so the committed test does not enforce
-operation totals. It asserts ordinary reads per observation sweep and bounds
-availability's serialized receipt-recovery transactions separately, by exact
+operation totals. It asserts ordinary reads per observation sweep. Existing
+endpoint baselines stay fixed; one additional read is allowed only when the same
+logical fact uses a new backend memo version (target snapshot epoch or required
+fresh-versus-snapshot authorization class). New logical facts and uncached task
+authorization add no capacity. Versions are captured at HTTP issue time so
+cancellation cannot erase evidence; completed inherited entries grant no spare
+capacity. Extra GETs within the same version still fail. Availability's serialized
+receipt-recovery transactions are bounded separately, by exact
 request context and endpoint. Each recovery requires a pending receipt observed
 in that availability pass; a pass permits one recovery while pending and one
 on completion, with a deterministic receipt count per operation. Unrelated
