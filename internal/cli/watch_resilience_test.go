@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -183,6 +184,75 @@ func TestCompletedOperationDoesNotWrapClusterFailures(t *testing.T) {
 				t.Errorf("completed operation offered as resume target: %q", stderr)
 			}
 		})
+	}
+}
+
+func TestReplaceMemberWaitTreatsGTIDCertificationAsConverging(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, conditionStatus string
+		wantCode                      int
+	}{
+		{name: "in progress", reason: "GTIDMappingCertificationInProgress", conditionStatus: "Unknown", wantCode: 0},
+		{name: "blocked", reason: "GTIDMappingCertificationBlocked", conditionStatus: "False", wantCode: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var clusterGets atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "replace"):
+					fmt.Fprint(w, `{"id":"replace-one","type":"replace-member","cluster":"demo","phase":"Pending"}`)
+				case strings.Contains(r.URL.Path, "/operations/"):
+					fmt.Fprint(w, `{"id":"replace-one","type":"replace-member","phase":"Succeeded","message":"replace-member completed successfully"}`)
+				case clusterGets.Add(1) == 1:
+					fmt.Fprintf(w, `{"name":"demo","generation":1,"status":{"phase":"Degraded","observedGeneration":1,"message":"Member health is degraded; inspect conditions and member observations","conditions":[{"type":"Ready","status":"False","reason":"Degraded"},{"type":"GTIDMappingCertified","status":%q,"reason":%q}]}}`, tc.conditionStatus, tc.reason)
+				default:
+					fmt.Fprint(w, `{"name":"demo","generation":1,"status":{"phase":"Ready","observedGeneration":1,"conditions":[{"type":"GTIDMappingCertified","status":"True","reason":"ReplicatedGTIDMappingCertified"}]}}`)
+				}
+			}))
+			defer server.Close()
+			code, _, stderr := runCLI(t, server.URL, "", false, "clusters", "replace-member", "demo", "m0", "--yes", "--wait", "--timeout", "10s")
+			if code != tc.wantCode {
+				t.Fatalf("code=%d stderr=%q", code, stderr)
+			}
+			if tc.wantCode == 0 && (!strings.Contains(stderr, "GTID mapping certification in progress") || clusterGets.Load() < 2) {
+				t.Fatalf("did not wait through certification: gets=%d stderr=%q", clusterGets.Load(), stderr)
+			}
+			if tc.wantCode != 0 && !strings.Contains(stderr, "cluster demo is Degraded") {
+				t.Fatalf("blocked certification not reported: %q", stderr)
+			}
+		})
+	}
+}
+
+// Waiting through certification must not hide another cause of Degraded.
+func TestReplaceMemberWaitShowsOtherDegradedCausesDuringCertification(t *testing.T) {
+	var clusterGets atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "replace"):
+			fmt.Fprint(w, `{"id":"replace-one","type":"replace-member","cluster":"demo","phase":"Pending"}`)
+		case strings.Contains(r.URL.Path, "/operations/"):
+			fmt.Fprint(w, `{"id":"replace-one","type":"replace-member","phase":"Succeeded","message":"replace-member completed successfully"}`)
+		case clusterGets.Add(1) == 1:
+			fmt.Fprint(w, `{"name":"demo","generation":1,"status":{"phase":"Degraded","observedGeneration":1,"message":"Member demo-m1 is unreachable","conditions":[{"type":"Ready","status":"False","reason":"Degraded"},{"type":"GTIDMappingCertified","status":"Unknown","reason":"GTIDMappingCertificationInProgress"},{"type":"MySQLProxyAdmission","status":"False","reason":"WaitingForProxyAdmission","message":"proxy demo-p0 is not serving"},{"type":"WriterReady","status":"True","reason":"Primary"}]}}`)
+		default:
+			fmt.Fprint(w, `{"name":"demo","generation":1,"status":{"phase":"Ready","observedGeneration":1}}`)
+		}
+	}))
+	defer server.Close()
+	code, _, stderr := runCLI(t, server.URL, "", false, "clusters", "replace-member", "demo", "m0", "--yes", "--wait", "--timeout", "10s")
+	if code != 0 || clusterGets.Load() < 2 {
+		t.Fatalf("certification no longer waits: code=%d gets=%d stderr=%q", code, clusterGets.Load(), stderr)
+	}
+	for _, want := range []string{"Member demo-m1 is unreachable", "also failing: MySQLProxyAdmission (WaitingForProxyAdmission): proxy demo-p0 is not serving"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("progress hides %q: %q", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "WriterReady") || strings.Contains(stderr, "also failing: Ready") {
+		t.Fatalf("progress lists healthy or aggregate conditions: %q", stderr)
 	}
 }
 

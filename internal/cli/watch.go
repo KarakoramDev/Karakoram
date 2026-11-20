@@ -236,11 +236,20 @@ func (a *app) waitCluster(ctx context.Context, op, cluster string, generation fl
 			generation = currentGeneration
 		}
 		progress := fmt.Sprintf("%s; generation %.0f/%.0f; %s", phase, observedGeneration, generation, message)
+		certifying := phase == "Degraded" && gtidCertificationInProgress(observed)
+		if certifying {
+			progress += "; GTID mapping certification in progress"
+			// Certification keeps the wait going; any other failing condition
+			// stays visible so the operator can stop waiting for it.
+			if others := otherFalseConditions(observed); others != "" {
+				progress += "; also failing: " + others
+			}
+		}
 		if progress != last || time.Since(lastPrinted) >= 15*time.Second {
 			fmt.Fprintf(a.opts.Err, "Cluster %s: %s\n", cluster, progress)
 			last, lastPrinted = progress, time.Now()
 		}
-		if phase == "Error" || phase == "Degraded" {
+		if phase == "Error" || phase == "Degraded" && !certifying {
 			return fmt.Errorf("cluster %s is %s: %s", cluster, phase, message)
 		}
 		targetPhase := "Ready"
@@ -259,6 +268,49 @@ func (a *app) waitCluster(ctx context.Context, op, cluster string, generation fl
 		}
 	}
 }
+
+// gtidCertificationInProgress recognizes the transient Degraded phase of a PXC
+// cluster whose newly admitted members are still certifying their replicated
+// GTID mapping. The server bounds certification and then reports it Blocked,
+// which ends the wait like any other failure.
+func gtidCertificationInProgress(observed any) bool {
+	conditions, _ := nested(observed, "status", "conditions").([]any)
+	inProgress := false
+	for _, raw := range conditions {
+		condition, _ := raw.(map[string]any)
+		switch condition["reason"] {
+		case "GTIDMappingCertificationInProgress":
+			inProgress = inProgress || condition["status"] != "False"
+		case "GTIDMappingCertificationBlocked":
+			return false
+		}
+	}
+	return inProgress
+}
+
+// otherFalseConditions summarizes False conditions other than certification
+// itself and the Ready aggregate that mirrors the Degraded phase.
+func otherFalseConditions(observed any) string {
+	conditions, _ := nested(observed, "status", "conditions").([]any)
+	var out []string
+	for _, raw := range conditions {
+		condition, _ := raw.(map[string]any)
+		kind, _ := condition["type"].(string)
+		if condition["status"] != "False" || kind == "Ready" || kind == "GTIDMappingCertified" {
+			continue
+		}
+		entry := kind
+		if reason, _ := condition["reason"].(string); reason != "" {
+			entry += " (" + reason + ")"
+		}
+		if message, _ := condition["message"].(string); message != "" {
+			entry += ": " + message
+		}
+		out = append(out, entry)
+	}
+	return strings.Join(out, "; ")
+}
+
 func (a *app) watch(ctx context.Context, q map[string]any) error {
 	resp, err := dispatch(ctx, a.client, a.root, "streamEvents", nil, a.namespaceQuery("streamEvents", q), nil)
 	if err != nil {
