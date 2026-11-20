@@ -401,8 +401,8 @@
     "name": "mongodb-mcp-server",
     "version": "3.1.0",
     "file": "mongodb-mcp-server-3.1.0-ubuntu24.04-amd64.tar.gz",
-    "sha256": "74cc93028743c998f86ec50271585ac99737dc661fcf47930dcf68d1cdbc615a",
-    "size": 240025667,
+    "sha256": "a75f54ad2717b7bb6efdd56a6ed25d11efeb1c321fd60e902ba9a756075fba3f",
+    "size": 240026513,
     "upstreamURL": "",
     "license": "Apache-2.0",
     "source": {
