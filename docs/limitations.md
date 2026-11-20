@@ -97,6 +97,69 @@ individually; whole-repository deletion remains possible. See
 - Result/rate/concurrency bounds are not query-cost guarantees. Stored data can inject prompts; confirmations do not provide rollback. RabbitMQ peeking consumes/requeues and therefore needs write access. Elasticsearch hidden/system/dot indices and streams backed by them are refused.
 - PostgreSQL's companion connects to the first scoped database (default `postgres`); existing PUBLIC grants are not revoked and can weaken scope isolation. See [scope and identity caveats](data-mcp.md#managed-identities-and-rotation).
 
+## Known issues in v0.5.0
+
+The [known issues in v0.4.11](#known-issues-in-v0411) that are not marked fixed
+still apply to v0.5.0. Encryption-specific limits are listed under
+[encryption at rest](#encryption-at-rest) above.
+
+<a id="pxc-multiple-evicted-members"></a>
+
+- **Two or more PXC members evicted as inconsistent can't be replaced.**
+  v0.5.0 replaces a single member that Galera evicted as inconsistent (see
+  [the earlier issue](#pxc-inconsistent-member-blocks-operations)). If another
+  member is also evicted, `karactl clusters replace-member` is refused before
+  anything is allocated and names the evicted members. The remaining members
+  keep serving. Preserve the surviving Primary member, take a logical dump
+  through the proxy (for example `mysqldump --single-transaction`), restore it
+  into a new cluster and verify it before deleting the old one. Do not force
+  bootstrap or edit Galera state.
+
+<a id="mysql-full-outage-with-lost-member"></a>
+
+- **A full PXC or Group Replication outage while a lost member awaits
+  replacement can stay down.** After every member stopped, re-formation
+  leaves out a member whose volume was confirmed lost (for example one waiting
+  for `replace-member`) only when all of these hold: fresh platform state shows
+  it can't run (its lost-runtime fence completed, or its exact recorded runtime
+  is stopped or gone); the remaining initialized members are a strict majority
+  of the data members; and the selected seed's executed GTID set contains the
+  lost member's last recorded set (for PXC, a lower bound: the seed's last
+  recorded online set). Otherwise, including when a set is unknown, the cluster
+  stays down with `GroupReformationBlocked=True` (`ReformationMajorityLost`),
+  naming the member and the reason. This case was not verified live. Replace a
+  lost member promptly and avoid stopping all members while a replacement is
+  pending. If it has happened, don't run `karactl mysql recover-quorum` or
+  bootstrap a member by hand: if the named member's runtime is still running,
+  stop or delete that runtime; otherwise restore a verified backup into a new
+  cluster.
+
+<a id="mysql-full-outage-during-membership-change"></a>
+
+- **A full PXC or Group Replication outage during a membership change stays
+  down.** Automatic full-outage recovery requires that no membership change is
+  in flight: no member still joining (for example a `replace-member` or
+  scale-up joiner) and no member retiring at any stage, even after its runtime
+  stop, until it is removed from the cluster. Such a member may hold committed
+  history, still be the writer or still belong to the cluster's membership, so
+  it is never left out; instead the cluster waits with
+  `GroupReformationBlocked=True` (`ReformationMembershipChange`) naming each
+  member and its stage. This case was not verified live. Restore a verified
+  backup into a new cluster; cancelling the in-flight `replace-member` or scale
+  operation completes only once the surviving members are back online. Don't
+  run `karactl mysql recover-quorum` or bootstrap a member by hand.
+
+<a id="pxc-interrupted-sst-encrypted"></a>
+
+- **A PXC member interrupted during a full state transfer still can't rejoin**
+  ([earlier issue](#pxc-interrupted-sst-temporary-directory); not fixed in
+  v0.5.0). On encrypted clusters the leftover `sst-xb-tmpdir` can also hold the
+  member's staged keyring configuration with its local key-broker bearer. The
+  bearer is useless once the member's unlock session ends (lock, agent restart
+  or member restart); see [MySQL and PXC encryption limits](encryption.md#mysql-and-pxc).
+  Replace the member with `karactl clusters replace-member CLUSTER MEMBER`; the
+  replacement gets a new volume.
+
 ## Known issues in v0.4.11
 
 The [known issues in v0.4.10](#known-issues-in-v0410) that are not marked fixed
@@ -207,6 +270,16 @@ still apply to v0.4.9.
   guarantees. Check the cluster is `Ready` and verify your data. Restoring the
   latest backup into a new cluster remains the fallback. Group Replication
   clusters re-form once their members are started again.
+  **Fixed in v0.5.0** for full restarts of a formed cluster: with the v0.5.0
+  control plane and v0.5.0 agents on every member, a restarted member holds
+  `mysqld` stopped instead of joining without a primary, Karakoram starts
+  platform-stopped runtimes again and re-forms the cluster from the most
+  advanced member; while no joined data member answers, status reports
+  `DataMembersReachable=False`. Members still running older agents need
+  the suspend-and-resume recovery above. An outage while a member whose volume
+  was confirmed lost awaits replacement, or while a member is joining or
+  retiring, can still stay down; see
+  [known issues in v0.5.0](#known-issues-in-v050).
 
 <a id="mysql-service-and-volume-loss"></a>
 
@@ -220,7 +293,18 @@ still apply to v0.4.9.
   serving, and cluster deletion still works. Take
   a logical dump through the proxy (for example `mysqldump --single-transaction`)
   or use an existing backup, restore it into a new cluster and verify it, then
-  delete the old cluster. A fix is planned for a later release.
+  delete the old cluster. **Fixed in v0.5.0:** replacement first deletes the
+  recreated runtime by its recorded identity and waits until it is confirmed
+  absent, then replaces the member like any other member whose volume was
+  confirmed lost; queued operations proceed. If the lost member's agent can't
+  be reached while its runtime still runs, or its runtime identity is unknown,
+  the replacement and other queued operations wait, while recovery of the
+  other members continues. If the member's own agent later reports the volume
+  intact, the loss stays latched and nothing is deleted automatically: the
+  member's `VolumeReplacementSafe=False` message names the contradiction;
+  inspect the volume, and delete that member's runtime on the platform to let
+  `replace-member` proceed. See
+  [lost-volume handling](mysql/operations.md#confirmed-volume-loss).
 
 <a id="pxc-ist-gtid-accounting"></a>
 
@@ -248,15 +332,26 @@ still apply to v0.4.9.
   The remaining members keep serving, but a second member failure makes the
   cluster read-only. Take a logical dump (`pg_dump`) through the cluster
   endpoint, restore it into a new cluster and verify it, then delete the old
-  cluster. A fix is planned for a later release.
+  cluster. **Fixed in v0.5.0:** replacement first confirms the loss again,
+  fences the lost member and removes it from etcd while the remaining members
+  keep a quorum, and only then adds the new member; automatic and explicit
+  replacement complete.
 
 <a id="postgres-ha-bootstrap-configuration-race"></a>
 
 - **A new PostgreSQL HA cluster can occasionally stay `Creating`** (also
   present in v0.2.0–v0.4.6). If the first member's Patroni log repeats
-  `KeyError: 'bootstrap'` and the other members wait for the leader to
-  bootstrap, the cluster won't finish creating. It holds no data yet: delete
-  it and create it again. A fix is planned for a later release.
+  `KeyError: 'bootstrap'`, or Patroni exits after `removing initialize key
+  after failed attempt to bootstrap the cluster`, and the other members wait
+  for the leader to bootstrap, the cluster won't finish creating. It holds no
+  data yet: delete it and create it again. **Mostly fixed in v0.5.0:** v0.5.0
+  agents keep Patroni's bootstrap section, and hold back reloading Patroni,
+  until its post-bootstrap step starts; see the
+  [upgrade notes](upgrade.md#postgresql-ha-first-initialization). A
+  configuration change that reaches the first member just as Patroni starts
+  its initialization can still cause the `removing initialize key` failure.
+  Upgrading does not repair a cluster that is already stuck: delete it and
+  create it again.
 
 <a id="pxc-withdrawn-upstream-download"></a>
 
@@ -298,8 +393,12 @@ still apply to v0.4.9.
   serving. Do not delete member services in Zerops by hand. If it has happened,
   take a logical dump through the cluster endpoint (for example
   `mysqldump --single-transaction` or `pg_dump`), restore it into a new cluster
-  and verify it, then delete the old cluster (deleting still works). A fix is
-  planned for a later release.
+  and verify it, then delete the old cluster (deleting still works).
+  **Fixed in v0.5.0:** once the member's recorded Zerops service is confirmed
+  deleted, status reports `MemberRuntimeAbsent` naming the member instead of
+  failing every reconcile, and `karactl clusters replace-member` can proceed
+  under the usual survivor and quorum checks. Platform authentication and
+  transient API errors still fail observation.
 
 <a id="pxc-inconsistent-member-blocks-operations"></a>
 
@@ -310,8 +409,14 @@ still apply to v0.4.9.
   remaining members keep serving. There is no supported recovery in this
   release: take a logical dump through the proxy (for example
   `mysqldump --single-transaction`) and restore it into a new cluster; verify
-  the recovered data before deleting the old one. A fix is planned for a later
-  release.
+  the recovered data before deleting the old one. **Partly fixed in v0.5.0:**
+  with v0.5.0 agents, an inconsistency-evicted member is reported `EVICTED`
+  (the `GaleraInconsistent` condition names it), Karakoram no longer retries
+  it and other operations proceed; `karactl clusters replace-member CLUSTER MEMBER`
+  replaces a single evicted member once every other member is Synced in the
+  Primary component. Two or more evicted members are refused; see
+  [known issues in v0.5.0](#pxc-multiple-evicted-members). Older agents keep
+  the previous behavior.
 
 <a id="pxc-formation-waits-for-undeployed-proxy"></a>
 
@@ -323,8 +428,10 @@ still apply to v0.4.9.
   although its database members are running. Workaround: delete the new, empty
   cluster and create it again; do not delete an existing cluster with valuable
   data. Neither `karactl clusters retry-deployments CLUSTER` nor
-  `karactl clusters reconcile CLUSTER` clears this formation block. A fix is
-  planned for a later release.
+  `karactl clusters reconcile CLUSTER` clears this formation block.
+  **Fixed in v0.5.0:** formation no longer fences proxies that were imported
+  but never deployed; proxies whose deployment is in flight or that were
+  deployed before still have to acknowledge the fence.
 
 <a id="mysql-proxy-convergence-blocks-operations"></a>
 

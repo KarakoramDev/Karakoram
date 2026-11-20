@@ -6,6 +6,11 @@ Upgrade the control plane and recover its state; engine-version changes are sepa
 
 ## Upgrading to v0.5.0
 
+When upgrading from v0.4.10 or earlier, also follow
+[upgrading to v0.4.11](#upgrading-to-v0411) and the earlier sections it links;
+in particular, every PXC 8.4 cluster must be on `spec.version: 8.4.11-12.1`
+([withdrawn PXC 8.4 artifact](#withdrawn-pxc-84-artifact)).
+
 [Encryption at rest](encryption.md) is opt-in for new clusters. Existing clusters
 are not encrypted by Karakoram and are unaffected; enabling Karakoram encryption
 requires a logical copy into a new encrypted cluster, not an in-place update.
@@ -48,6 +53,104 @@ and test restore before relying on encrypted recovery.
 MCP exposes only public KMS list/get and encryption status reads. KMS provider
 writes/verification, cluster unlock and encryption rotation are never exposed
 through MCP, including in readwrite mode.
+
+### Upgrading from v0.4.11
+
+v0.5.0 also fixes known issues of earlier releases, for unencrypted clusters as
+well. Upgrade the control plane first, then roll agents with
+`karactl -n NS clusters upgrade-agents CLUSTER --wait`; fixes marked *agents*
+take effect only on members running v0.5.0 agents. Use the v0.5.0 `karactl`.
+
+- **PXC full outage** (control plane and agents;
+  [known issue](limitations.md#pxc-full-outage-does-not-recover)): a PXC member
+  whose container restarts holds `mysqld` stopped until the control plane
+  releases it into a join (another member is Primary and Synced) or re-forms
+  the cluster after every member stopped. Its status message starts
+  `PXC member held stopped after agent restart`. Platform-stopped MySQL/PXC
+  runtimes are started again. While no joined data member answers, MySQL and
+  PXC status report `DataMembersReachable=False` (`AllDataMembersUnreachable`).
+  Re-formation leaves out a member with a confirmed lost volume only with fresh
+  platform proof that it can't run, a strict majority of the data members, and
+  the seed's GTID set containing the lost member's last recorded set;
+  otherwise it waits with `GroupReformationBlocked=True`
+  (`ReformationMajorityLost`); see
+  [known issues in v0.5.0](limitations.md#mysql-full-outage-with-lost-member).
+  Automatic re-formation also requires that no membership change is in
+  flight: with a member still joining or retiring it waits with
+  `GroupReformationBlocked=True` (`ReformationMembershipChange`) naming the
+  member; see
+  [known issues in v0.5.0](limitations.md#mysql-full-outage-during-membership-change).
+  Older control planes release held members without checking for a Primary
+  component: do not run a control plane older than v0.5.0 against v0.5.0 PXC
+  agents.
+- **PXC members evicted as inconsistent** (agents;
+  [known issue](limitations.md#pxc-inconsistent-member-blocks-operations)): the
+  member is reported `EVICTED` with a `GaleraInconsistent` condition and is no
+  longer restarted; `replace-member` replaces a single evicted member. Two or
+  more evicted members are refused before allocation.
+- **PXC formation with an undeployed proxy** (control plane;
+  [known issue](limitations.md#pxc-formation-waits-for-undeployed-proxy)).
+- **Deleted member runtimes** (control plane;
+  [known issue](limitations.md#zerops-deleted-member-service)): an
+  identity-confirmed missing runtime of a MySQL Group Replication, PXC or
+  PostgreSQL HA member is reported as `MemberRuntimeAbsent` instead of failing
+  every reconcile, and `replace-member` can be claimed.
+- **MySQL member whose service and volume were both lost** (control plane;
+  [known issue](limitations.md#mysql-service-and-volume-loss)): replacement
+  deletes the re-imported runtime by its recorded identity before it proceeds.
+  If the member's agent later reports the volume intact, the loss stays latched
+  and the `VolumeReplacementSafe=False` message names the contradiction; delete
+  that member's runtime on the platform to proceed.
+- **Volume loss from platform inventory** (control plane): a missing volume
+  counts as lost only when it is absent by its exact recorded identity (or, for
+  a volume without a recorded identity, on a second fresh read); a single
+  missing inventory read no longer latches `VolumeLost`. While the volume is
+  still found by its recorded identity, the inconsistent inventory is reported
+  as a reconcile error naming the volume and member.
+- **PostgreSQL HA lost-volume replacement** (control plane;
+  [known issue](limitations.md#postgres-ha-lost-volume-replacement)):
+  replacement removes the lost member's etcd voter before adding the new
+  member. Agents report etcd membership failures with their cause instead of a
+  bare HTTP 409.
+- **PostgreSQL HA first initialization** (agents;
+  [known issue](limitations.md#postgres-ha-bootstrap-configuration-race)).
+- **PostgreSQL HA etcd membership changes** (control plane and agents; a
+  hardening, not a known issue): a v0.5.0 agent whose applied configuration
+  contains the cluster's membership authority changes etcd membership only on
+  a request signed by the control plane. Older agents keep the unsigned
+  protocol. Rolling the control plane back can reopen the unsigned route once
+  its configuration is applied; see
+  [PostgreSQL HA member trust](security.md#postgresql-ha-member-trust).
+- **`--wait` after PXC replacement** (CLI): `karactl … --wait` keeps waiting
+  while a Degraded PXC cluster reports `GTIDMappingCertificationInProgress`,
+  and fails on `GTIDMappingCertificationBlocked` or any other Degraded state;
+  see [CLI](cli.md).
+
+Encrypted clusters are new in v0.5.0. In manual mode their `KMSReachable`
+condition is `Unknown` with reason `ManualUnlockPending` while members wait for
+a human unlock; do not alert on it as a KMS outage. See
+[monitoring](encryption.md#monitoring-and-troubleshooting).
+
+### Known issues in v0.5.0
+
+The [known issues in v0.4.11](#known-issues-in-v0411) that are not marked fixed
+still apply to v0.5.0. New or re-scoped in v0.5.0 (details and workarounds in
+[limitations](limitations.md#known-issues-in-v050)):
+
+- With two or more PXC members evicted as inconsistent, `replace-member` is
+  refused; restore a logical dump of the surviving Primary into a new cluster.
+- A full PXC or Group Replication outage while a member whose volume was
+  confirmed lost awaits replacement can stay down with
+  `ReformationMajorityLost` when the lost member can't be proven stopped, the
+  remaining members aren't a strict majority, or its recorded transactions
+  aren't contained in the seed.
+- A full PXC or Group Replication outage while a member is joining or retiring
+  stays down with `ReformationMembershipChange`; restore a verified backup into
+  a new cluster (cancelling the in-flight operation completes only once the
+  surviving members are back online).
+- A PXC member interrupted during a full state transfer still can't rejoin;
+  replace it. On encrypted clusters the leftover directory can also hold the
+  member's key-broker bearer, useless after its unlock session ends.
 
 ### Encrypted engine upgrades and backup deletion
 
