@@ -182,6 +182,25 @@ func ReconcileRuntime(ctx context.Context, rc *Context, m RuntimeMember) (Runtim
 			return result, err
 		}
 		if volume == nil {
+			// One hostname miss may be eventually consistent inventory, and
+			// VolumeLost is durable. Latch it only on exact recorded-identity
+			// absence or, without a recorded identity, a second fresh miss.
+			absent := false
+			if m.VolumeID != "" {
+				absent, err = infra.ConfirmServiceAbsent(ctx, rc.Backend, m.Volume, m.VolumeID)
+			} else {
+				var again *infra.Service
+				again, err = rc.Backend.GetService(ctx, m.Volume)
+				absent = again == nil
+			}
+			if err != nil {
+				return result, err
+			}
+			if !absent {
+				// Report why recovery waits instead of a silent busy pass; the
+				// next pass reads again and nothing is latched or mutated.
+				return result, fmt.Errorf("%w: volume %s of %s was missing from one inventory read but is still present; waiting for consistent inventory before recovering the runtime", ErrUnavailable, m.Volume, m.Member)
+			}
 			q.VolumeLost = true
 			result.VolumeLost = true
 			return result, nil

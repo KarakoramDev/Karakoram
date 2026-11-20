@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -143,6 +144,42 @@ func TestRuntimeRecoveryStopDeleteAndVolumeLoss(t *testing.T) {
 						t.Fatal("empty volume recreated")
 					}
 				})
+			}
+		})
+	}
+}
+
+// A single hostname miss (eventually consistent inventory or a stale pass read)
+// never latches durable volume loss while the recorded volume still exists.
+func TestRuntimeRecoveryTransientVolumeMissDoesNotLatchLoss(t *testing.T) {
+	for _, recordedID := range []bool{true, false} {
+		t.Run(fmt.Sprintf("recorded-id=%t", recordedID), func(t *testing.T) {
+			rc, b, m := recoveryFixture(t, true)
+			if !recordedID {
+				m.VolumeID = ""
+			}
+			misses := 0
+			m.ReadService = func(ctx context.Context, name string) (*infra.Service, error) {
+				if name == m.Volume && misses == 0 {
+					misses++
+					return nil, nil
+				}
+				return b.GetService(ctx, name)
+			}
+			out, err := ReconcileRuntime(t.Context(), rc, m)
+			// Waiting must name its cause rather than report a silent busy pass.
+			if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), m.Volume+" of "+m.Member+" was missing from one inventory read") || out.VolumeLost || m.Recovery.VolumeLost || misses != 1 {
+				t.Fatalf("transient volume miss latched loss or waited silently: out=%+v err=%v recovery=%+v", out, err, m.Recovery)
+			}
+			if _, err := b.DeleteService(t.Context(), m.Member); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.DeleteService(t.Context(), m.Volume); err != nil {
+				t.Fatal(err)
+			}
+			out, err = ReconcileRuntime(t.Context(), rc, m)
+			if err != nil || !out.VolumeLost || !m.Recovery.VolumeLost {
+				t.Fatalf("confirmed absence did not latch loss: out=%+v err=%v", out, err)
 			}
 		})
 	}
