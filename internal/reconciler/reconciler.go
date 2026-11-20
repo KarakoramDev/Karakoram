@@ -932,12 +932,15 @@ func (m *Manager) synchronize(ctx context.Context, p engine.Provider, rc *engine
 		}
 	}
 	// Providers may replace or mutate cluster status while synchronizing.
-	// Preserve transition times against the last observation, not that mutation.
+	// Preserve transition times against the last observation, not that mutation,
+	// and keep the durable encryption facts that observation re-reads from it.
 	previousConditions := slices.Clone(rc.Cluster.Status.Conditions)
+	previousEncryption := rc.Cluster.Status.Encryption
 	if syncErr == nil {
 		started := time.Now()
 		result, syncErr = p.Sync(ctx, rc)
 		m.logStage(rc.Cluster.Ref(), "provider.sync", started)
+		engine.PreserveEncryptionStatus(&rc.Cluster.Status, previousEncryption, previousConditions)
 	}
 	if _, supportsDataMcp := p.(engine.DataMcpProvider); syncErr == nil && !recoveringInitial && supportsDataMcp {
 		companionResult, companionErr := m.opts.Companion.Sync(ctx, rc)

@@ -59,7 +59,7 @@ func ObserveEncryption(status *domain.ClusterStatus, c *domain.Cluster, keys []d
 	slices.SortFunc(projected.Keys, func(a, b domain.ClusterKeyState) int { return strings.Compare(a.ID, b.ID) })
 	status.Encryption = projected
 	for _, old := range c.Status.Conditions {
-		if old.Type != encryption.ConditionLocked && old.Type != encryption.ConditionKMSReachable && old.Type != encryption.ConditionKeyRotation && old.Type != "EncryptionKeyReachableFromPlatform" {
+		if !encryptionOwnedCondition(old.Type) {
 			continue
 		}
 		if !slices.ContainsFunc(status.Conditions, func(condition domain.Condition) bool { return condition.Type == old.Type }) {
@@ -67,6 +67,30 @@ func ObserveEncryption(status *domain.ClusterStatus, c *domain.Cluster, keys []d
 		}
 	}
 	observeEncryptionMembers(status, at)
+}
+
+func encryptionOwnedCondition(kind string) bool {
+	return kind == encryption.ConditionLocked || kind == encryption.ConditionKMSReachable || kind == encryption.ConditionKeyRotation || kind == "EncryptionKeyReachableFromPlatform"
+}
+
+// PreserveEncryptionStatus restores durable encryption facts that a provider
+// dropped while replacing cluster status during Sync: the last rotation outcome
+// and encryption-owned conditions. ObserveEncryption reads both from the
+// cluster, so without this a converged Sync silently erases them.
+func PreserveEncryptionStatus(status *domain.ClusterStatus, before *domain.ClusterEncryptionStatus, conditions []domain.Condition) {
+	if before != nil && before.LastRotation != nil && (status.Encryption == nil || status.Encryption.LastRotation == nil) {
+		restored := *before
+		if status.Encryption != nil {
+			restored = *status.Encryption
+			restored.LastRotation = before.LastRotation
+		}
+		status.Encryption = &restored
+	}
+	for _, old := range conditions {
+		if encryptionOwnedCondition(old.Type) && !slices.ContainsFunc(status.Conditions, func(condition domain.Condition) bool { return condition.Type == old.Type }) {
+			status.Conditions = append(status.Conditions, old)
+		}
+	}
 }
 
 // refreshEncryption preserves inventory on read-only freshness projections, which
