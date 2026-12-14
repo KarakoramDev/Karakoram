@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
+	"github.com/KarakoramDev/Karakoram/internal/engine/supabase/sbspec"
 	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
 
@@ -294,6 +296,124 @@ func TestOptionalAgentRolloutWindowClosesBetweenMembers(t *testing.T) {
 	}
 	if !r.Done || rc.Operation != nil {
 		t.Fatal("optional rollout failed to complete or leaked operation context", r)
+	}
+}
+
+// The v0.5.1 agent upgrade is the rolling step that restarts pre-cluster
+// Realtime members into the cluster: old agents never report membership and
+// must not block the upgrade, while the upgraded member only completes once
+// every instance reports the full cluster.
+func TestRealtimeAgentUpgradeJoinsCluster(t *testing.T) {
+	p, rc, b := setupProvider(t)
+	component := rc.Cluster.Spec.Components.Extra["realtime"]
+	component.Replicas = 2
+	rc.Cluster.Spec.Components.Extra["realtime"] = component
+	convergeProvider(t, p, rc)
+	s, err := loadState(rc.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := s.Members["realtime"].Name
+	// Simulate the member as the pre-cluster release published it.
+	legacyMember := s.Members["realtime"]
+	legacyMember.RealtimeClustered = false
+	legacy, err := p.desiredSpec(t.Context(), rc, legacyMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.RealtimeCluster != nil {
+		t.Fatal("pre-cluster member rendered the cluster identity")
+	}
+	if err := p.publishConfig(t.Context(), rc, legacyMember, legacy); err != nil {
+		t.Fatal(err)
+	}
+	published := legacyMember.ConfigVersion
+	if err := saveState(rc.Cluster, s); err != nil {
+		t.Fatal(err)
+	}
+	// A control-plane upgrade alone must not republish (restart) Realtime.
+	rc.Cluster.Generation++
+	p = New(p.options)
+	convergeProvider(t, p, rc)
+	if s, err = loadState(rc.Cluster); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Members["realtime"]; m.ConfigVersion != published || m.RealtimeClustered {
+		t.Fatalf("control-plane reconcile republished pre-cluster Realtime: version %d -> %d, clustered=%v", published, m.ConfigVersion, m.RealtimeClustered)
+	}
+	b.agentBuilds = map[string]string{}
+	for _, m := range s.Members {
+		b.agentBuilds[m.Name] = engine.CurrentAgentBuild().Build
+	}
+	b.agentBuilds[name] = "old"
+	b.realtimeNodes = map[string]int{name: 0}
+	wrapped := &agentRolloutBackend{testBackend: b}
+	rc.Backend = wrapped
+	cp := agentUpgradeCheckpoint{Target: engine.AgentUpgradePayload{TargetBuild: engine.CurrentAgentBuild().Build}, CoreDone: true, Order: []string{"realtime"}}
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := &domain.Operation{Kind: domain.OperationUpgradeAgents, Checkpoint: raw}
+	step := func() engine.OpResult {
+		t.Helper()
+		p = New(p.options)
+		r, err := p.RunOperation(t.Context(), rc, op)
+		if err != nil {
+			t.Fatal("pre-cluster Realtime blocked its agent upgrade:", err)
+		}
+		if r.Checkpoint != nil {
+			op.Checkpoint = r.Checkpoint
+		}
+		if err := json.Unmarshal(op.Checkpoint, &cp); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for range 3 {
+		if step(); len(wrapped.names) != 0 {
+			break
+		}
+	}
+	if !reflect.DeepEqual(wrapped.names, []string{name}) || !cp.Waiting {
+		t.Fatal("old-build Realtime member was not upgraded", wrapped.names, cp)
+	}
+	for _, nodes := range []int{0, 1} {
+		b.realtimeNodes[name] = nodes
+		for range 3 {
+			if r := step(); r.Done || cp.Index != 0 || !cp.Waiting {
+				t.Fatalf("upgrade completed while Realtime reports %d of 2 cluster nodes: %+v", nodes, cp)
+			}
+		}
+	}
+	b.realtimeNodes[name] = 2
+	done := false
+	for range 5 {
+		if step().Done {
+			done = true
+			break
+		}
+	}
+	if !done || cp.Index != 1 || len(wrapped.names) != 1 {
+		t.Fatal("upgraded Realtime cluster did not complete the rollout", cp, wrapped.names)
+	}
+	if s, err = loadState(rc.Cluster); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Members["realtime"]; !m.RealtimeClustered || m.ConfigVersion != published+1 {
+		t.Fatalf("agent rollout did not switch Realtime to the cluster with one configuration: clustered=%v version %d -> %d", m.RealtimeClustered, published, m.ConfigVersion)
+	}
+	raw, err = rc.Secrets.GetClusterSecret(t.Context(), rc.Cluster.Ref(), "supabase/config/"+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config agentapi.MemberConfig
+	var spec sbspec.Spec
+	if err := json.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(config.EngineSpec, &spec); err != nil || spec.RealtimeCluster == nil {
+		t.Fatal("published Realtime configuration lacks the cluster identity after the agent rollout", err)
 	}
 }
 

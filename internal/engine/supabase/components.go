@@ -49,6 +49,11 @@ type componentMember struct {
 	RuntimePort       int                         `json:"runtimePort,omitempty"`
 	DeploymentFailure *componentDeploymentFailure `json:"deploymentFailure,omitempty"`
 	RuntimeFailure    *componentRuntimeFailure    `json:"runtimeFailure,omitempty"`
+	// RealtimeClustered records that a deployment rendered the Realtime cluster
+	// transport for this member. Until then its configuration stays the
+	// pre-cluster singleton, so a control-plane upgrade alone never restarts
+	// Realtime; the agent rollout's redeploy switches it once.
+	RealtimeClustered bool `json:"realtimeClustered,omitempty"`
 }
 
 // Keep terminal deployment evidence across retries and control-plane restarts.
@@ -588,7 +593,11 @@ func (p *Provider) observeComponent(ctx context.Context, rc *engine.Context, s *
 		if service != nil {
 			return true, engine.ErrUnavailable
 		}
-		for _, key := range []string{"supabase/config/" + m.Name, "supabase/agent-cert/" + m.Name} {
+		keys := []string{"supabase/config/" + m.Name, "supabase/agent-cert/" + m.Name}
+		if m.Component == "realtime" {
+			keys = append(keys, realtimeClusterKey)
+		}
+		for _, key := range keys {
 			if err = rc.Secrets.DeleteClusterSecret(ctx, rc.Cluster.Ref(), key); err != nil && !missing(err) {
 				return true, err
 			}
@@ -965,6 +974,8 @@ func (p *Provider) deployComponent(ctx context.Context, rc *engine.Context, s *c
 	intent := componentDeploymentIntent(&a)
 	target := *m
 	target.Version = a.Version
+	// Every deployment runs the current agent, which renders the cluster.
+	target.RealtimeClustered = m.Component == "realtime"
 	sp, err := p.desiredSpec(ctx, rc, &target)
 	if err != nil {
 		return err
@@ -997,6 +1008,7 @@ func (p *Provider) deployComponent(ctx context.Context, rc *engine.Context, s *c
 		return err
 	}
 	s.Pending = &componentPending{Op: op, Component: m.Component, Action: "deploy", Version: sp.Version, RetryIntent: intent, RuntimePort: ports[m.Component], SubmittedAt: clockNow(rc)}
+	m.RealtimeClustered = target.RealtimeClustered
 	return p.publishConfig(ctx, rc, m, sp)
 }
 func deleteComponent(ctx context.Context, rc *engine.Context, s *componentState, m *componentMember) error {
@@ -1047,6 +1059,7 @@ func componentStatus(ctx context.Context, rc *engine.Context, m *componentMember
 	inventory, inventoryErr := rc.Backend.Containers(ctx, m.Name)
 	var mu sync.Mutex
 	agents := make(map[string]agentapi.Status)
+	realtimeNodes := make(map[string]int)
 	ready, count, err := engine.VisitObservedInstancesWithIdentity(ctx, rc, m.Name, engine.InstanceInventory{Containers: inventory, Err: inventoryErr}, func(client *agentapi.Client, instance string) (bool, error) {
 		applied, err := client.Status(ctx)
 		if err != nil {
@@ -1083,11 +1096,22 @@ func componentStatus(ctx context.Context, rc *engine.Context, m *componentMember
 		if !status.Ready {
 			return false, errors.New("application is not ready")
 		}
+		if m.Component == "realtime" {
+			mu.Lock()
+			realtimeNodes[instance] = status.RealtimeClusterNodes
+			mu.Unlock()
+		}
 		return status.Ready, nil
 	})
 	if count < replicas || count == 0 {
 		ready = false
 		err = errors.Join(err, fmt.Errorf("member %s has %d live instances; requires %d", m.Name, count, replicas))
+	}
+	if m.RealtimeClustered {
+		if e := realtimeClusterMembership(realtimeNodes, count); e != nil {
+			ready = false
+			err = errors.Join(err, e)
+		}
 	}
 	status := componentObservation{
 		Status:    sbspec.Status{Ready: ready},
@@ -1129,6 +1153,50 @@ func componentStatus(ctx context.Context, rc *engine.Context, m *componentMember
 	}
 	status.agent.Version, status.agent.Commit, status.agent.Build = identity.Version, identity.Commit, identity.Build
 	return status, nil
+}
+
+// validateRealtimeScaleOut refuses to add Realtime instances to a member that
+// still runs the pre-cluster singleton configuration: new instances would be
+// independent nodes, and its readiness does not check cluster membership.
+func validateRealtimeScaleOut(old, next *domain.Cluster) error {
+	if old == nil {
+		return nil
+	}
+	want, have := next.Spec.Components.Extra["realtime"].Replicas, old.Spec.Components.Extra["realtime"].Replicas
+	if want <= max(1, have) {
+		return nil
+	}
+	s, err := loadState(old)
+	if err != nil {
+		return err
+	}
+	if m := s.Members["realtime"]; m != nil && m.ConfigVersion > 0 && !m.RealtimeClustered {
+		return engine.InvalidField("spec.components.extra.realtime.replicas", "RealtimeNotClustered", "realtime replicas cannot grow above %d until the agent rollout (clusters upgrade-agents) has moved Realtime to the cluster transport", max(1, have))
+	}
+	return nil
+}
+
+// realtimeClusterMembership requires every Realtime instance of a clustered
+// member to be connected to all live instances. Only a deployment by a
+// cluster-capable agent marks the member clustered, so pre-cluster agents (which
+// never report membership) are checked only while that deployment replaces
+// them, when the rollout waits for the full cluster anyway.
+func realtimeClusterMembership(nodes map[string]int, count int) error {
+	instances := make([]string, 0, len(nodes))
+	for instance := range nodes {
+		instances = append(instances, instance)
+	}
+	sort.Strings(instances)
+	var errs []error
+	for _, instance := range instances {
+		switch k := nodes[instance]; {
+		case k == 0:
+			errs = append(errs, fmt.Errorf("realtime instance %s has not reported cluster membership; its cluster keeper observation is missing or stale", instance))
+		case k != count:
+			errs = append(errs, fmt.Errorf("realtime instance %s is connected to %d of %d cluster nodes", instance, k, count))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func componentStatusObserved(ctx context.Context, rc *engine.Context, m *componentMember) (componentObservation, agentapi.AgentBuild, error) {
@@ -1210,7 +1278,7 @@ func (p *Provider) Cleanup(ctx context.Context, rc *engine.Context, opts domain.
 	if err != nil || !done || opts.KeepVolumes {
 		return done, err
 	}
-	for _, key := range []string{credentialsKey, functionsKey, "supabase/smtp-password", "supabase/bootstrap-digest"} {
+	for _, key := range []string{credentialsKey, functionsKey, "supabase/smtp-password", "supabase/bootstrap-digest", realtimeClusterKey} {
 		if err = rc.Secrets.DeleteClusterSecret(ctx, rc.Cluster.Ref(), key); err != nil && !missing(err) {
 			return false, err
 		}

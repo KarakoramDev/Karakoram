@@ -3,9 +3,15 @@
 package supabase
 
 import (
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
@@ -173,4 +179,99 @@ func TestRuntimeCredentialContracts(t *testing.T) {
 	if !reflect.DeepEqual(after, repaired) {
 		t.Fatal("legacy realtime credential repair changed unrelated credentials")
 	}
+}
+
+func TestRealtimeClusterIdentityContract(t *testing.T) {
+	p, rc, _ := setupProvider(t)
+	convergeProvider(t, p, rc)
+	pre := &componentMember{Name: rc.Cluster.Name + codes["realtime"], Component: "realtime"}
+	legacy, err := p.desiredSpec(t.Context(), rc, pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.RealtimeCluster != nil {
+		t.Fatal("pre-cluster Realtime member received the cluster identity before its redeploy")
+	}
+	realtime := &componentMember{Name: pre.Name, Component: "realtime", RealtimeClustered: true}
+	first, err := p.desiredSpec(t.Context(), rc, realtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := p.desiredSpec(t.Context(), rc, realtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := first.RealtimeCluster
+	if identity == nil || !reflect.DeepEqual(identity, again.RealtimeCluster) || first.RestartToken != again.RestartToken {
+		t.Fatal("Realtime cluster identity is not created once and kept stable")
+	}
+	if _, err := hex.DecodeString(identity.Cookie); err != nil || len(identity.Cookie) != 64 || strings.ToLower(identity.Cookie) != identity.Cookie {
+		t.Fatal("Realtime cookie is not 256 random bits in lowercase hex")
+	}
+	raw, err := rc.Secrets.GetClusterSecret(t.Context(), rc.Cluster.Ref(), realtimeClusterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sealed realtimeClusterSecret
+	if err := json.Unmarshal(raw, &sealed); err != nil || sealed.CACertPEM != identity.CAPEM || sealed.CertPEM != identity.CertPEM || sealed.KeyPEM != identity.KeyPEM || sealed.Cookie != identity.Cookie || sealed.CAKeyPEM == "" {
+		t.Fatal("projected Realtime identity differs from its sealed secret")
+	}
+	if strings.Contains(string(rc.Cluster.Internal), identity.Cookie) || strings.Contains(string(rc.Cluster.Internal), sealed.CAKeyPEM) {
+		t.Fatal("Realtime cluster identity leaked to Internal")
+	}
+	clusterCA, err := rc.Secrets.GetClusterSecret(t.Context(), rc.Cluster.Ref(), "tls/ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(spec sbspec.Spec) {
+		t.Helper()
+		block, _ := pem.Decode([]byte(spec.RealtimeCluster.CertPEM))
+		if block == nil {
+			t.Fatal("Realtime leaf is not PEM")
+		}
+		leaf, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
+			t.Fatal("Realtime leaf must allow both server and client authentication")
+		}
+		for _, ca := range []struct {
+			pem  []byte
+			want bool
+		}{{[]byte(spec.RealtimeCluster.CAPEM), true}, {clusterCA, false}} {
+			roots := x509.NewCertPool()
+			if !roots.AppendCertsFromPEM(ca.pem) {
+				t.Fatal("unreadable CA")
+			}
+			_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: clockNow(rc), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+			if (err == nil) != ca.want {
+				t.Fatalf("Realtime leaf chains to dedicated CA=%v; to cluster CA: %v", ca.want, err)
+			}
+		}
+	}
+	verify(first)
+	for _, component := range []string{"gateway", "auth", "rest", "storage", "pooler"} {
+		spec, err := p.desiredSpec(t.Context(), rc, &componentMember{Name: rc.Cluster.Name + codes[component], Component: component})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := json.Marshal(spec)
+		if spec.RealtimeCluster != nil || strings.Contains(string(payload), identity.Cookie) {
+			t.Fatalf("%s payload carries the Realtime cluster identity", component)
+		}
+	}
+	// Leaf renewal keeps the CA and cookie, and restarts Realtime with the new leaf.
+	rc.Clock = importReplayClock{at: time.Now().UTC().Add(370 * 24 * time.Hour)}
+	renewed, err := p.desiredSpec(t.Context(), rc, realtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renewed.RealtimeCluster.CAPEM != identity.CAPEM || renewed.RealtimeCluster.Cookie != identity.Cookie {
+		t.Fatal("leaf renewal replaced the Realtime CA or cookie")
+	}
+	if renewed.RealtimeCluster.CertPEM == identity.CertPEM || renewed.RestartToken == first.RestartToken {
+		t.Fatal("near-expiry Realtime leaf was not renewed into a new restart token")
+	}
+	verify(renewed)
 }

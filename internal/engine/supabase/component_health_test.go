@@ -4,6 +4,7 @@ package supabase
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"strings"
 	"testing"
@@ -169,5 +170,66 @@ func TestComponentBootstrapRequiresAllAppliedInstances(t *testing.T) {
 	}
 	if state.Members["auth"].Stage == engine.ComponentJoined {
 		t.Fatal("bootstrap joined on one instance's config acknowledgement")
+	}
+}
+
+func TestRealtimeReadinessRequiresFullClusterMembership(t *testing.T) {
+	current := engine.CurrentAgentBuild().Build
+	for _, tc := range []struct {
+		name       string
+		build      string
+		nodes      []int
+		ready      bool
+		message    string
+		preCluster bool
+	}{
+		{name: "full", build: current, nodes: []int{3, 3, 3}, ready: true},
+		{name: "partitioned", build: current, nodes: []int{3, 2, 3}, message: "realtime instance allocation-b is connected to 2 of 3 cluster nodes"},
+		{name: "unreported", build: current, nodes: []int{3, 3, 0}, message: "realtime instance allocation-c has not reported cluster membership; its cluster keeper observation is missing or stale"},
+		{name: "singleton", build: current, nodes: []int{1}, ready: true},
+		// A clustered member whose instances do not report is not ready.
+		{name: "old-build", build: "old-" + current, nodes: []int{0, 0, 0}, message: "realtime instance allocation-a has not reported cluster membership"},
+		// Agents older than the running control plane still report membership;
+		// a partition must not hide behind the build difference.
+		{name: "old-build-partitioned", build: "old-" + current, nodes: []int{3, 2, 3}, message: "realtime instance allocation-b is connected to 2 of 3 cluster nodes"},
+		// A member not yet redeployed into the cluster runs pre-cluster agents
+		// that never report; local health decides so the agent upgrade, which
+		// requires a ready member, can proceed.
+		{name: "pre-cluster", build: "old-" + current, nodes: []int{0, 0}, ready: true, preCluster: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rc, backend := setupProvider(t)
+			m := &componentMember{Name: rc.Cluster.Name + codes["realtime"], Component: "realtime", Replicas: len(tc.nodes), RealtimeClustered: !tc.preCluster}
+			desired := rc.Cluster.Spec.Components.Extra["realtime"]
+			desired.Replicas = len(tc.nodes)
+			rc.Cluster.Spec.Components.Extra["realtime"] = desired
+			fixtures := map[string]*gatewayInstanceFixture{}
+			var containers []infra.Container
+			var tlsConfig *tls.Config
+			for i, nodes := range tc.nodes {
+				suffix := string(rune('a' + i))
+				f := newGatewayInstanceFixture(t, m.Name, m.ConfigVersion, tlsConfig)
+				if tlsConfig == nil {
+					tlsConfig = f.server.TLS.Clone()
+				}
+				f.mu.Lock()
+				f.build, f.clusterNodes = tc.build, nodes
+				f.mu.Unlock()
+				fixtures["gateway-"+suffix] = f
+				containers = append(containers, infra.Container{ID: "allocation-" + suffix, Hostname: "gateway-" + suffix, Status: infra.ContainerRunning})
+			}
+			rc.Backend = &componentInventoryBackend{testBackend: backend, member: m.Name, instances: containers}
+			rc.Agents = gatewayInstanceAgents{AgentDialer: rc.Agents, member: m.Name, instances: fixtures}
+			status, err := componentStatus(t.Context(), rc, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.Ready != tc.ready {
+				t.Fatalf("ready=%v, want %v: %s", status.Ready, tc.ready, status.Message)
+			}
+			if !strings.Contains(status.Message, tc.message) || tc.message == "" && status.Message != "" {
+				t.Fatalf("membership diagnosis %q, want %q", status.Message, tc.message)
+			}
+		})
 	}
 }

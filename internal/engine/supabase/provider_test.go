@@ -120,6 +120,9 @@ type testBackend struct {
 	agentBuilds    map[string]string
 	imports        []infra.ServiceSpec
 	componentReady func(string, agentapi.MemberConfig) bool
+	// realtimeNodes overrides the cluster size a Realtime member reports; by
+	// default every live instance reports a full cluster.
+	realtimeNodes map[string]int
 }
 
 func (*testBackend) Name() string { return "test" }
@@ -269,6 +272,11 @@ func setupProvider(t *testing.T) (*Provider, *engine.Context, *testBackend) {
 			json.NewEncoder(w).Encode([]pgspec.ExtensionUpdateResult{})
 		case "/v1/supabase/status":
 			status := sbspec.Status{Ready: true}
+			if nodes, ok := backend.realtimeNodes[name]; ok {
+				status.RealtimeClusterNodes = nodes
+			} else if service := backend.services[name]; strings.HasSuffix(name, codes["realtime"]) && service != nil {
+				status.RealtimeClusterNodes = max(1, service.MinContainers)
+			}
 			if backend.componentReady != nil {
 				status.Ready = backend.componentReady(name, config)
 			}

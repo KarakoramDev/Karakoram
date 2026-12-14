@@ -38,10 +38,6 @@ var stackComponents = func() engine.ComponentSet {
 			},
 		}
 		switch name {
-		case "realtime":
-			// The native release currently has no routable, distinct BEAM
-			// identities or distribution/gen_rpc port contract.
-			def.MaxReplicas = 1
 		case "imgproxy":
 			def.Requires = []string{"storage"}
 		case "studio":
@@ -186,6 +182,9 @@ func (p *Provider) Validate(ctx context.Context, old, next *domain.Cluster) erro
 		}
 	}
 	if err = stackComponents.Validate(components); err != nil {
+		return err
+	}
+	if err = validateRealtimeScaleOut(old, next); err != nil {
 		return err
 	}
 	// Logflare's native release exceeds 512 MiB while booting, even with

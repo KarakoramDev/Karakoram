@@ -4,9 +4,12 @@ package supabase
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"net"
 	"net/url"
 	"strconv"
@@ -288,6 +291,11 @@ func (p *Provider) desiredSpec(ctx context.Context, rc *engine.Context, m *compo
 	if rc.Cluster.Spec.Components.Extra["vector"].Replicas > 0 && m.Component != "vector" {
 		out.VectorSinkURL = "http://" + rc.Cluster.Name + "vc:9002"
 	}
+	if m.Component == "realtime" && m.RealtimeClustered {
+		if out.RealtimeCluster, err = realtimeClusterIdentity(ctx, rc); err != nil {
+			return out, err
+		}
+	}
 	out = out.ProjectSecrets()
 	if m.Component == "gateway" {
 		// Upgrade existing gateways to the loopback admin/DNS bootstrap even
@@ -387,6 +395,68 @@ func componentAgentCertificate(ctx context.Context, rc *engine.Context, m *compo
 		}
 	}
 	return cert, nil
+}
+
+const realtimeClusterKey = "supabase/realtime-cluster"
+
+// realtimeClusterSecret is the sealed transport identity every Realtime
+// member shares: a CA dedicated to Realtime distribution (never the cluster CA
+// held by every component and PostgreSQL member), one server+client leaf and
+// the distribution cookie. Leaf renewal keeps the CA and cookie.
+type realtimeClusterSecret struct {
+	CACertPEM, CAKeyPEM, CertPEM, KeyPEM, Cookie string
+}
+
+func realtimeClusterIdentity(ctx context.Context, rc *engine.Context) (*sbspec.RealtimeCluster, error) {
+	raw, err := rc.Secrets.GetClusterSecret(ctx, rc.Cluster.Ref(), realtimeClusterKey)
+	if err != nil && !missing(err) {
+		return nil, err
+	}
+	var stored realtimeClusterSecret
+	var ca *pki.CA
+	changed := missing(err)
+	if changed {
+		if ca, err = pki.NewCAAt(rc.Cluster.Name+" Supabase Realtime distribution CA", 0, clockNow(rc)); err != nil {
+			return nil, err
+		}
+		cookie := make([]byte, 32)
+		if _, err = rand.Read(cookie); err != nil {
+			return nil, err
+		}
+		stored = realtimeClusterSecret{CACertPEM: string(ca.CertPEM), CAKeyPEM: string(ca.KeyPEM), Cookie: hex.EncodeToString(cookie)}
+	} else {
+		if err = json.Unmarshal(raw, &stored); err != nil {
+			return nil, err
+		}
+		if ca, err = pki.LoadCA([]byte(stored.CACertPEM), []byte(stored.CAKeyPEM)); err != nil {
+			return nil, err
+		}
+		// An unreadable leaf, or one no longer issued by the stored CA, is re-issued.
+		renew, err := pki.NeedsRenewal([]byte(stored.CertPEM), 30*24*time.Hour, clockNow(rc))
+		changed = renew || err != nil
+		if block, _ := pem.Decode([]byte(stored.CertPEM)); block == nil {
+			changed = true
+		} else if leaf, err := x509.ParseCertificate(block.Bytes); err != nil || leaf.CheckSignatureFrom(ca.Cert) != nil {
+			changed = true
+		}
+	}
+	if changed {
+		crt, key, err := ca.Issue(pki.CertRequest{
+			CommonName: "realtime", DNSNames: []string{"realtime.supabase.karakoram.internal"},
+			Server: true, Client: true, Now: clockNow(rc),
+		})
+		if err != nil {
+			return nil, err
+		}
+		stored.CertPEM, stored.KeyPEM = string(crt), string(key)
+		if raw, err = json.Marshal(stored); err != nil {
+			return nil, err
+		}
+		if err = rc.Secrets.SetClusterSecret(ctx, rc.Cluster.Ref(), realtimeClusterKey, raw); err != nil {
+			return nil, err
+		}
+	}
+	return &sbspec.RealtimeCluster{CAPEM: stored.CACertPEM, CertPEM: stored.CertPEM, KeyPEM: stored.KeyPEM, Cookie: stored.Cookie}, nil
 }
 
 // renewPublishedCertificates changes transport only, even when core health or
@@ -492,6 +562,10 @@ func (p *Provider) runtimeSpec(rc *engine.Context, m *componentMember) (infra.Ru
 	}
 	if m.Component == "pooler" {
 		exposed = append(exposed, infra.Port{Port: 6543, Protocol: "tcp"})
+	}
+	if m.Component == "realtime" {
+		// Private inter-member listeners only; TLS-authenticated, never HTTP or public.
+		exposed = append(exposed, infra.Port{Port: sbspec.RealtimeDistributionPort, Protocol: "tcp"}, infra.Port{Port: sbspec.RealtimeRPCPort, Protocol: "tcp"})
 	}
 	agentURL := rc.AgentURL
 	if agentURL == "" {

@@ -67,7 +67,12 @@ func newRestartFixture(t *testing.T, component string, version int64) *restartFi
 			for _, name := range sbspec.GatewayUpstreams {
 				hosts[name] = 1
 			}
-			json.NewEncoder(w).Encode(sbspec.Status{Ready: !f.unhealthy || f.launches == 0, Message: f.nativeMessage, GatewayUpstreamHosts: hosts})
+			status := sbspec.Status{Ready: !f.unhealthy || f.launches == 0, Message: f.nativeMessage, GatewayUpstreamHosts: hosts}
+			if component == "realtime" {
+				// The scenarios run one clustered Realtime instance.
+				status.RealtimeClusterNodes = 1
+			}
+			json.NewEncoder(w).Encode(status)
 		case "/v1/processes/" + component + "/restart":
 			key := r.Header.Get("Idempotency-Key")
 			if key == "" {

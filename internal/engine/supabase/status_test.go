@@ -214,6 +214,8 @@ type gatewayInstanceFixture struct {
 	observations int
 	processes    map[string]agentapi.ProcessStatus
 	encryption   *agentapi.EncryptionStatus
+	build        string
+	clusterNodes int
 	server       *httptest.Server
 }
 
@@ -233,7 +235,7 @@ func newGatewayInstanceFixture(t *testing.T, member string, version int64, tlsCo
 		}
 		switch r.URL.Path {
 		case "/v1/status":
-			json.NewEncoder(w).Encode(agentapi.Status{ConfigVersion: f.version, Processes: f.processes, Encryption: f.encryption})
+			json.NewEncoder(w).Encode(agentapi.Status{ConfigVersion: f.version, Processes: f.processes, Encryption: f.encryption, Agent: agentapi.AgentBuild{Build: f.build}})
 		case "/v1/supabase/status":
 			var request struct{}
 			_ = json.NewDecoder(r.Body).Decode(&request)
@@ -255,7 +257,7 @@ func newGatewayInstanceFixture(t *testing.T, member string, version int64, tlsCo
 				http.Error(w, "observation unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			json.NewEncoder(w).Encode(sbspec.Status{Ready: f.ready, Message: f.message, Reason: f.reason, StorageS3CheckedAt: f.s3CheckedAt, GatewayUpstreamHosts: f.hosts})
+			json.NewEncoder(w).Encode(sbspec.Status{Ready: f.ready, Message: f.message, Reason: f.reason, StorageS3CheckedAt: f.s3CheckedAt, GatewayUpstreamHosts: f.hosts, RealtimeClusterNodes: f.clusterNodes})
 		default:
 			http.NotFound(w, r)
 		}
