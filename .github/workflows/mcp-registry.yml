@@ -1,0 +1,55 @@
+# Publishes server.json from the default branch to the MCP Registry.
+# The registry accepts the io.github.KarakoramDev namespace only from GitHub
+# Actions OIDC (or an org-owner token), so publishing runs here.
+# Run it after the listing refresh for a release has been merged to main.
+name: MCP Registry
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.31
+      MCP_PUBLISHER_SHA256: ad97f2a32da996c6844e8c3d2b93973a6b1970cb5353cf902c94f7283877c88f
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate
+
+      - name: Publish
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+
+      - name: Verify
+        run: |
+          want="$(jq -r .version server.json)"
+          name="$(jq -r .name server.json | sed 's#/#%2F#')"
+          for i in 1 2 3 4 5 6; do
+            got="$(curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers/${name}/versions/latest" | jq -r '.server.version // .version')"
+            [ "$got" = "$want" ] && { echo "registry has ${want}"; exit 0; }
+            sleep 10
+          done
+          echo "registry still reports ${got}, expected ${want}" >&2
+          exit 1
