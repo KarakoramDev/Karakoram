@@ -39,6 +39,12 @@ type CA struct {
 
 // NewCA creates a self-signed ECDSA P-256 CA. Zero validity selects ten years.
 func NewCA(commonName string, validity time.Duration) (*CA, error) {
+	return NewCAAt(commonName, validity, time.Now())
+}
+
+// NewCAAt is NewCA with validity starting at now, for callers whose leaves are
+// issued and renewed against an injected clock.
+func NewCAAt(commonName string, validity time.Duration, now time.Time) (*CA, error) {
 	if commonName == "" {
 		return nil, errors.New("CA common name is empty")
 	}
@@ -56,7 +62,7 @@ func NewCA(commonName string, validity time.Duration) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC().Truncate(time.Second)
+	now = now.UTC().Truncate(time.Second)
 	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: commonName},
 		NotBefore: now.Add(-clockSkew), NotAfter: now.Add(validity), IsCA: true,
 		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature}
