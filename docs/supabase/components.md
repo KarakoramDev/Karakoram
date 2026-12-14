@@ -17,7 +17,7 @@ Acknowledging WAL on keepalives is safe only for this ephemeral cache-invalidati
 | `gateway` | Envoy 1.39.6 | 8000 | Default enabled; supplied |
 | `auth` | GoTrue 2.197.0 | 9999 | Default enabled; supplied |
 | `rest` | PostgREST 14.18 | 3000 | Default enabled; supplied |
-| `realtime` | Realtime 2.153.3 | 4000; cluster 4370 distribution / 5369 RPC (mutual TLS) | Supplied; 1–5 enabled instances form one cluster |
+| `realtime` | Realtime 2.158.2 | 4000; cluster 4370 distribution / 5369 RPC (mutual TLS) | Supplied; 1–5 enabled instances form one cluster |
 | `storage` | Storage API 1.81.5 (Node 24.22.2) | 5000 | Supplied; requires registered S3 configuration |
 | `imgproxy` | imgproxy 4.0.21 | 5001 | Supplied; requires storage |
 | `meta` | postgres-meta 0.100.0 (Node 22.23.4) | 8080 | Supplied |
@@ -44,7 +44,21 @@ Storage is responsible for object authorization before handing off the source.
 See [upstream compose](https://github.com/supabase/supabase/blob/bc27d2661edd09a5d0b8d76ce33da6d4071a756e/docker/docker-compose.yml)
 and the [pinned Storage renderer](https://github.com/supabase/storage/blob/f31599e188d7c9c854b1daa76a11b41c6d179462/src/storage/renderer/image.ts).
 
-Realtime 2.153.3 crosses the security-fix boundary for [GHSA-2rcv-vpjw-5g6c](https://github.com/supabase/realtime/security/advisories/GHSA-2rcv-vpjw-5g6c) (fixed upstream in 2.146.0). The release retains the `_realtime` metadata migrations and tenant-owned logical-slot behavior. Administration uses a separate private signing secret; anonymous and service-role tenant credentials cannot administer tenants, including through direct member access. Migrations and tenant seeding run before the service becomes ready; preserve existing database metadata and replication slots during upgrade.
+Realtime 2.158.2 crosses the security-fix boundary for [GHSA-2rcv-vpjw-5g6c](https://github.com/supabase/realtime/security/advisories/GHSA-2rcv-vpjw-5g6c) (fixed upstream in 2.146.0). The release retains the `_realtime` metadata migrations and tenant-owned logical-slot behavior. Administration uses a separate private signing secret; anonymous and service-role tenant credentials cannot administer tenants, including through direct member access. Migrations and tenant seeding run before the service becomes ready; preserve existing database metadata and replication slots during upgrade.
+
+#### Realtime 2.153.3 → 2.158.2 configuration parity
+
+The [upstream comparison](https://github.com/supabase/realtime/compare/v2.153.3...v2.158.2)
+is a routine component update. Release integration files (`env.sh`,
+`vm.args`, seeds and release tasks), OTP and Elixir are unchanged, and every
+variable Karakoram emits below keeps its meaning. Upstream adds optional
+settings that Karakoram leaves at their defaults:
+
+| Upstream setting | Default | Effect |
+|---|---|---|
+| `CLIENT_BROADCASTS_PER_SECOND`, `CLIENT_BROADCASTS_BURST` | 100, 1000 | Per-client broadcast rate limit: each connected client may send 100 broadcast messages per second, with bursts up to 1000. |
+| `SOCKET_KILL_DELAY_MS` | 5000 | Delay before a closing socket process is stopped. |
+| `POLICY_EVAL_SNAPSHOT_CACHE_EXPIRATION_IN_MS` | 5 minutes | Renamed from `SQL_LOGEX_SNAPSHOT_CACHE_EXPIRATION_IN_MS`; not emitted by Karakoram. |
 
 #### Realtime 2.143.3 → 2.153.3 configuration parity
 
@@ -64,7 +78,7 @@ retain upstream defaults.
 | `METRICS_JWT_SECRET` | Remains required and supplied. |
 | `PORT`, `REALTIME_IP_VERSION`, `APP_NAME` | Same HTTP listener, explicit IPv4/IPv6 family and release identity. |
 | `CLUSTER_STRATEGIES=""`, `GEN_RPC_SOCKET_IP` | Empty strategies still disable libcluster discovery; Karakoram's own keeper connects peers ([Realtime cluster](#realtime-cluster)). gen_rpc binds the member's private address and uses only its SSL driver (`GEN_RPC_SSL_SERVER_PORT`/`GEN_RPC_SSL_CLIENT_PORT` 5369, `GEN_RPC_CERTFILE`, `GEN_RPC_KEYFILE`, `GEN_RPC_CACERTFILE`). DNS empty-string handling changed in 2.149; Karakoram does not emit `DNS_NODES`. |
-| `ERL_AFLAGS`, `POD_IP`, `RELEASE_COOKIE` | Same scheduler limits; distribution uses `-proto_dist inet_tls` (`inet6_tls` on IPv6) with `-ssl_dist_optfile`, `-start_epmd false -erl_epmd_port 4370` and a private-interface bind. `POD_IP` gives the node name `realtime@<private address>`, which upstream 2.153.3 honors; upstream 2.146 removed only Fly-specific addressing. The cookie is a random per-cluster Realtime secret. |
+| `ERL_AFLAGS`, `POD_IP`, `RELEASE_COOKIE` | Same scheduler limits; distribution uses `-proto_dist inet_tls` (`inet6_tls` on IPv6) with `-ssl_dist_optfile`, `-start_epmd false -erl_epmd_port 4370` and a private-interface bind. `POD_IP` gives the node name `realtime@<private address>`, which upstream 2.158.2 honors; upstream 2.146 removed only Fly-specific addressing. The cookie is a random per-cluster Realtime secret. |
 | `SEED_SELF_HOST`, `RUN_JANITOR`, `DISABLE_HEALTHCHECK_LOGGING`, `RLIMIT_NOFILE` | Same seed, cleanup, logging and release resource settings. |
 | `HOME`, `LANG`, `NODE_ENV` | Common process environment remains unchanged; not a new tenant API contract. |
 | `bin/migrate`; application start then `Realtime.Release.seeds(Realtime.Repo)` | Metadata migrations remain supported; Ecto's migration lock serializes concurrent `bin/migrate` runs from several members. The upstream seed deletes and re-creates the `realtime-dev` tenant, so Karakoram wraps it: under a PostgreSQL advisory lock it runs the seed only when the tenant is missing or the seed inputs differ from the fingerprint stored in `_realtime.karakoram_seed`. A restarting member therefore does not remove the tenant under live peers. Only the seed's environment is changed to the tenant signing secret after runtime admin configuration has been loaded; the temporary `KARAKORAM_REALTIME_TENANT_JWT_SECRET` is native preparation input. 2.153.3 additionally enables the upstream `broadcast_persistence` seed flag. |
@@ -129,7 +143,7 @@ single enabled instance. Upstream Realtime keeps per-tenant database
 connections and the Postgres Changes poller as one process per tenant across
 the cluster, carries broadcast over gen_rpc, and keeps presence and process
 registries over Erlang distribution
-([upstream architecture](https://github.com/supabase/realtime/blob/v2.153.3/ARCHITECTURE.md)).
+([upstream architecture](https://github.com/supabase/realtime/blob/v2.158.2/ARCHITECTURE.md)).
 Both transports are required.
 
 **Transport.** Erlang distribution runs over TLS 1.3 with mutual

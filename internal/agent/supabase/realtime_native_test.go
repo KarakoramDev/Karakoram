@@ -16,7 +16,7 @@ import (
 func TestRealtimeNativeFixture(t *testing.T) {
 	s := testSpec("realtime")
 	s.Database = "smoke"
-	s.Version = "2.153.3"
+	s.Version = "2.158.2"
 	s.InstallDir = "/opt/artifact"
 	p, _, err := Render(s, "/tmp/native-render", "")
 	if err != nil {

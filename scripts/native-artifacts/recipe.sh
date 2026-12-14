@@ -151,7 +151,7 @@ EOF
             helper_root="/opt/karakoram/$name-$version/app/pg-toolbelt"
             mkdir -p "$helper_root"
             git -C "$helper_root" init
-            git -C "$helper_root" fetch --depth=1 https://github.com/supabase/pg-toolbelt.git 107ac3df4b889c527215d1f6a37df64b33154c16
+            git -C "$helper_root" fetch --depth=1 https://github.com/supabase/pg-toolbelt.git 265af521e462577886ea6fdbb5777e1a23811cce
             git -C "$helper_root" checkout --detach FETCH_HEAD
             cd "$helper_root"
             bun install --frozen-lockfile --ignore-scripts

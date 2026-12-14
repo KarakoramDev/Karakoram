@@ -228,15 +228,15 @@
   },
   {
     "name": "supabase-realtime",
-    "version": "2.153.3",
-    "file": "supabase-realtime-2.153.3-ubuntu24.04-amd64.tar.gz",
-    "sha256": "1a23ebc2d15f4ff0249113c6a652c9ab85c656d3654dd1dd854dffb38cc68c79",
-    "size": 71162689,
+    "version": "2.158.2",
+    "file": "supabase-realtime-2.158.2-ubuntu24.04-amd64.tar.gz",
+    "sha256": "715c15480953327b12f54a83de8e31122e25d801fa223520974514841d489ef0",
+    "size": 71251460,
     "upstreamURL": "",
     "license": "Apache-2.0",
     "source": {
       "repo": "https://github.com/supabase/realtime",
-      "commit": "9b3104ad00ece37243fd41300df6cf5d4bd927f1"
+      "commit": "a64e3ba8756e50b9deb3f6438fdfe021eab55931"
     },
     "build": "native-v1",
     "runtimeDeps": [

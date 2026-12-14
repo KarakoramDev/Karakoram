@@ -14,6 +14,7 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/agentapi"
 	"github.com/KarakoramDev/Karakoram/internal/domain"
 	"github.com/KarakoramDev/Karakoram/internal/engine"
+	"github.com/KarakoramDev/Karakoram/internal/engine/nativeartifacts"
 	"github.com/KarakoramDev/Karakoram/internal/engine/supabase/sbspec"
 	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
@@ -314,15 +315,24 @@ func TestRealtimeAgentUpgradeJoinsCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := s.Members["realtime"].Name
-	// Simulate the member as the pre-cluster release published it.
+	// Simulate the member as the pre-cluster release (v0.5.0) published it,
+	// including that release's Realtime artifact.
 	legacyMember := s.Members["realtime"]
 	legacyMember.RealtimeClustered = false
+	legacyMember.Version = "2.153.3"
+	current, err := nativeartifacts.Get(componentArtifact("realtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Version == legacyMember.Version {
+		t.Fatal("fixture must model a Realtime artifact update")
+	}
 	legacy, err := p.desiredSpec(t.Context(), rc, legacyMember)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legacy.RealtimeCluster != nil {
-		t.Fatal("pre-cluster member rendered the cluster identity")
+	if legacy.RealtimeCluster != nil || legacy.Version != legacyMember.Version {
+		t.Fatal("pre-cluster member rendered the cluster identity or a new artifact", legacy.Version)
 	}
 	if err := p.publishConfig(t.Context(), rc, legacyMember, legacy); err != nil {
 		t.Fatal(err)
@@ -338,8 +348,8 @@ func TestRealtimeAgentUpgradeJoinsCluster(t *testing.T) {
 	if s, err = loadState(rc.Cluster); err != nil {
 		t.Fatal(err)
 	}
-	if m := s.Members["realtime"]; m.ConfigVersion != published || m.RealtimeClustered {
-		t.Fatalf("control-plane reconcile republished pre-cluster Realtime: version %d -> %d, clustered=%v", published, m.ConfigVersion, m.RealtimeClustered)
+	if m := s.Members["realtime"]; m.ConfigVersion != published || m.RealtimeClustered || m.Version != legacy.Version || m.ConfigHash != legacy.RestartToken {
+		t.Fatalf("control-plane reconcile republished pre-cluster Realtime: version %d -> %d, clustered=%v, artifact %s", published, m.ConfigVersion, m.RealtimeClustered, m.Version)
 	}
 	b.agentBuilds = map[string]string{}
 	for _, m := range s.Members {
@@ -400,8 +410,8 @@ func TestRealtimeAgentUpgradeJoinsCluster(t *testing.T) {
 	if s, err = loadState(rc.Cluster); err != nil {
 		t.Fatal(err)
 	}
-	if m := s.Members["realtime"]; !m.RealtimeClustered || m.ConfigVersion != published+1 {
-		t.Fatalf("agent rollout did not switch Realtime to the cluster with one configuration: clustered=%v version %d -> %d", m.RealtimeClustered, published, m.ConfigVersion)
+	if m := s.Members["realtime"]; !m.RealtimeClustered || m.ConfigVersion != published+1 || m.Version != current.Version {
+		t.Fatalf("agent rollout did not switch Realtime to the cluster and artifact %s with one configuration: clustered=%v artifact %s, version %d -> %d", current.Version, m.RealtimeClustered, m.Version, published, m.ConfigVersion)
 	}
 	raw, err = rc.Secrets.GetClusterSecret(t.Context(), rc.Cluster.Ref(), "supabase/config/"+name)
 	if err != nil {
@@ -412,8 +422,8 @@ func TestRealtimeAgentUpgradeJoinsCluster(t *testing.T) {
 	if err := json.Unmarshal(raw, &config); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(config.EngineSpec, &spec); err != nil || spec.RealtimeCluster == nil {
-		t.Fatal("published Realtime configuration lacks the cluster identity after the agent rollout", err)
+	if err := json.Unmarshal(config.EngineSpec, &spec); err != nil || spec.RealtimeCluster == nil || spec.Version != current.Version {
+		t.Fatal("published Realtime configuration lacks the cluster identity or current artifact after the agent rollout", err, spec.Version)
 	}
 }
 

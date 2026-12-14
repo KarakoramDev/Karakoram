@@ -260,7 +260,7 @@ func TestNativeAdditionalComponents(t *testing.T) {
 		if _, err := conn.Exec(ctx, "CREATE TABLE public.native_realtime(id integer PRIMARY KEY, body text); ALTER PUBLICATION supabase_realtime ADD TABLE public.native_realtime; GRANT SELECT ON public.native_realtime TO anon, authenticated, service_role;"); err != nil {
 			t.Fatal(err)
 		}
-		defer launch(t, "realtime", "2.153.3", realtimeDir)()
+		defer launch(t, "realtime", "2.158.2", realtimeDir)()
 		defer launch(t, "gateway", "1.39.6", gatewayDir)()
 		for _, method := range []string{"GET", "DELETE"} {
 			for _, key := range []string{keys.AnonKey, keys.ServiceRoleKey, keys.AnonJWT, keys.ServiceRoleJWT} {

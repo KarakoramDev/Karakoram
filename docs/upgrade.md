@@ -52,6 +52,18 @@ the count as needed. Ports 4370 and 5369 are private runtime ports: never publis
 them. Other workloads on the same private network can reach them, which is why
 mutual TLS is mandatory.
 
+### Supabase Realtime 2.158.2
+
+Realtime is updated from 2.153.3 to 2.158.2, a routine component update with
+the same runtime toolchain and emitted configuration
+([parity notes](supabase/components.md#realtime-21533--21582-configuration-parity)).
+Realtime 2.158.2 enforces a **per-client broadcast limit** by default: 100
+broadcast messages per second per connected client, with bursts up to 1000
+(upstream `CLIENT_BROADCASTS_PER_SECOND` / `CLIENT_BROADCASTS_BURST`).
+Karakoram keeps these defaults; check clients that broadcast at higher
+sustained rates. The new artifact is activated by the same Realtime redeploy
+of `clusters upgrade-agents` described above, so it adds no extra restart.
+
 ## Upgrading to v0.5.0
 
 When upgrading from v0.4.10 or earlier, also follow

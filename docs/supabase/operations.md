@@ -503,7 +503,7 @@ with the component's current observation error and returns to Ready once the
 replacement is serving and all other readiness conditions hold.
 
 Further limits of the multi-node cluster, inherited from upstream
-([architecture](https://github.com/supabase/realtime/blob/v2.153.3/ARCHITECTURE.md)):
+([architecture](https://github.com/supabase/realtime/blob/v2.158.2/ARCHITECTURE.md)):
 
 - **Partitions.** During a network partition between Realtime nodes, each side
   may start its own per-tenant Postgres Changes poller on the tenant's single

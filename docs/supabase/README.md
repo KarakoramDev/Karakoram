@@ -39,7 +39,7 @@ Verify the running imgproxy version and a Storage transformation after release
 reconciliation; a process restart alone does not upgrade an installed artifact.
 See [component details](components.md) and [rollout semantics](operations.md#cluster-restart-and-member-software).
 
-The native Realtime 2.153.3 release includes the upstream tenant-ID security fix (GHSA-2rcv-vpjw-5g6c). Its bundled OTP/Elixir versions are 28.5.0.8/1.19.7. Supavisor 2.9.13 retains its application version with the compatible patched OTP 27.3.4.19 / Elixir 1.18.6 runtime; its locked dependencies cannot compile on Elixir 1.19. Logflare 1.50.15 retains its application version while targeting OTP 28.5.0.8 / Elixir 1.19.7. Updating host packages alone does not update these embedded runtimes. See [native artifact provenance](../native-artifacts.md#native-rebuild).
+The native Realtime 2.158.2 release includes the upstream tenant-ID security fix (GHSA-2rcv-vpjw-5g6c). Its bundled OTP/Elixir versions are 28.5.0.8/1.19.7. Supavisor 2.9.13 retains its application version with the compatible patched OTP 27.3.4.19 / Elixir 1.18.6 runtime; its locked dependencies cannot compile on Elixir 1.19. Logflare 1.50.15 retains its application version while targeting OTP 28.5.0.8 / Elixir 1.19.7. Updating host packages alone does not update these embedded runtimes. See [native artifact provenance](../native-artifacts.md#native-rebuild).
 
 The internal leader forwarder uses the provider's declared private IPv4 or IPv6 family for database connections and [Patroni](https://patroni.readthedocs.io/) probes, matching the PostgreSQL member's client-access rules. It does not fall back to a different address family when a member hostname resolves to both.
 
