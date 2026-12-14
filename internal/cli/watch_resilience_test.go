@@ -256,6 +256,72 @@ func TestReplaceMemberWaitShowsOtherDegradedCausesDuringCertification(t *testing
 	}
 }
 
+// A replacement keeps the PXC cluster Degraded for a few reconcile passes
+// after certification finishes; the wait must ride that window, bounded.
+func TestReplaceMemberWaitAfterGTIDCertification(t *testing.T) {
+	const (
+		certifying = `{"name":"demo","generation":1,"status":{"phase":"Degraded","observedGeneration":1,"message":"Member health is degraded; inspect conditions and member observations","conditions":[{"type":"Ready","status":"False","reason":"Degraded"},{"type":"GTIDMappingCertified","status":"Unknown","reason":"GTIDMappingCertificationInProgress"},{"type":"Locked","status":"False","reason":"Unlocked"}]}}`
+		settling   = `{"name":"demo","generation":1,"status":{"phase":"Degraded","observedGeneration":1,"message":"Member health is degraded; inspect conditions and member observations","conditions":[{"type":"Ready","status":"False","reason":"Degraded"},{"type":"WriterReady","status":"False","reason":"PrimaryObservation"},{"type":"GTIDMappingCertified","status":"Unknown","reason":"HistoricalMappingProof"},{"type":"Locked","status":"False","reason":"Unlocked"}]}}`
+		blocked    = `{"name":"demo","generation":1,"status":{"phase":"Degraded","observedGeneration":1,"message":"certification blocked","conditions":[{"type":"GTIDMappingCertified","status":"False","reason":"GTIDMappingCertificationBlocked"}]}}`
+		mixed      = `{"name":"demo","generation":1,"status":{"phase":"Degraded","observedGeneration":1,"message":"mixed mapping","conditions":[{"type":"GTIDMappingCertified","status":"False","reason":"ObservedMixedGTIDMapping"}]}}`
+		ready      = `{"name":"demo","generation":1,"status":{"phase":"Ready","observedGeneration":1,"conditions":[{"type":"GTIDMappingCertified","status":"Unknown","reason":"HistoricalMappingProof"},{"type":"Locked","status":"False","reason":"Unlocked"}]}}`
+		updating   = `{"name":"demo","generation":1,"status":{"phase":"Updating","observedGeneration":1,"message":"admitting member","conditions":[{"type":"GTIDMappingCertified","status":"Unknown","reason":"GTIDMappingCertificationInProgress"}]}}`
+	)
+	for _, tc := range []struct {
+		name               string
+		sequence           []string
+		wantCode, wantGets int
+		want, reject       []string
+	}{
+		{name: "becomes ready", sequence: []string{certifying, settling, ready}, wantCode: 0, wantGets: 3,
+			want:   []string{"GTID mapping certification finished; waiting up to 2m0s for Ready", "also failing: WriterReady (PrimaryObservation)"},
+			reject: []string{"Locked (Unlocked)"}},
+		{name: "certified while updating", sequence: []string{updating, settling, ready}, wantCode: 0, wantGets: 3,
+			want: []string{"GTID mapping certification finished; waiting up to 2m0s for Ready"}},
+		{name: "blocked", sequence: []string{certifying, blocked, ready}, wantCode: 1, wantGets: 2, want: []string{"cluster demo is Degraded: certification blocked"}},
+		{name: "mixed mapping", sequence: []string{certifying, mixed, ready}, wantCode: 1, wantGets: 2, want: []string{"cluster demo is Degraded: mixed mapping"}},
+		{name: "certification not seen", sequence: []string{settling, ready}, wantCode: 1, wantGets: 1,
+			want: []string{"cluster demo is Degraded: Member health is degraded"}, reject: []string{"waiting up to"}},
+		{name: "never ready", sequence: []string{certifying, settling, settling, settling, settling, ready}, wantCode: 1, wantGets: 4,
+			want: []string{"still Degraded 2m0s after GTID mapping certification finished"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each grace-period reading advances 90 seconds so the bounded
+			// grace expires after a few one-second polls.
+			clock := time.Unix(0, 0)
+			waitClock = func() time.Time { clock = clock.Add(90 * time.Second); return clock }
+			t.Cleanup(func() { waitClock = time.Now })
+			var clusterGets atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "replace"):
+					fmt.Fprint(w, `{"id":"replace-one","type":"replace-member","cluster":"demo","phase":"Pending"}`)
+				case strings.Contains(r.URL.Path, "/operations/"):
+					fmt.Fprint(w, `{"id":"replace-one","type":"replace-member","phase":"Succeeded"}`)
+				default:
+					fmt.Fprint(w, tc.sequence[min(int(clusterGets.Add(1)), len(tc.sequence))-1])
+				}
+			}))
+			defer server.Close()
+			code, _, stderr := runCLI(t, server.URL, "", false, "clusters", "replace-member", "demo", "m0", "--yes", "--wait", "--timeout", "30s")
+			if code != tc.wantCode || int(clusterGets.Load()) != tc.wantGets {
+				t.Fatalf("code=%d gets=%d stderr=%q", code, clusterGets.Load(), stderr)
+			}
+			for _, text := range tc.want {
+				if !strings.Contains(stderr, text) {
+					t.Errorf("missing %q: %q", text, stderr)
+				}
+			}
+			for _, text := range tc.reject {
+				if strings.Contains(stderr, text) {
+					t.Errorf("unexpected %q: %q", text, stderr)
+				}
+			}
+		})
+	}
+}
+
 func TestObservationRejectsPermanentNetworkErrors(t *testing.T) {
 	for _, cause := range []error{
 		x509.UnknownAuthorityError{},

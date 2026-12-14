@@ -152,7 +152,12 @@ still apply to v0.5.0. Encryption-specific limits are listed under
   Before treating it as a failure, check the operation with
   `karactl -n NS operations get ID` and the cluster with
   `karactl -n NS clusters get CLUSTER`; the cluster reports `Ready` shortly
-  after. A fix is planned for a later release.
+  after. **Fixed in v0.5.1:** once certification seen during the wait has
+  finished, `--wait` keeps waiting up to two minutes for `Ready` while the
+  cluster stays Degraded without a blocking condition; a blocked
+  certification, an observed mixed GTID mapping, `Error` and the wait timeout
+  still fail it. A `clusters wait` started only after certification finished
+  doesn't get this grace.
 
 <a id="mysql-full-outage-with-lost-member"></a>
 

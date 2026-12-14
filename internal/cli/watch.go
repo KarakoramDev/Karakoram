@@ -210,6 +210,16 @@ func mutationDescription(op string) string {
 	}
 }
 
+// certificationSettleGrace bounds how long a cluster wait tolerates a Degraded
+// phase after GTID mapping certification was observed in progress and then
+// finished. The server needs a few reconcile passes to mark the cluster Ready
+// once certification completes.
+const certificationSettleGrace = 2 * time.Minute
+
+// waitClock is the cluster wait's clock for the certification grace period;
+// tests replace it to avoid real multi-minute waits.
+var waitClock = time.Now
+
 func (a *app) waitCluster(ctx context.Context, op, cluster string, generation float64, q map[string]any, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -217,6 +227,10 @@ func (a *app) waitCluster(ctx context.Context, op, cluster string, generation fl
 	last := ""
 	lastPrinted := time.Time{}
 	deleting := op == "deleteCluster"
+	// certificationSeen records GTID mapping certification in progress during
+	// this wait; settlingSince starts the grace for the Degraded run after it.
+	certificationSeen := false
+	settlingSince := time.Time{}
 	for {
 		observed, err := a.observe(ctx, "getCluster", cluster)
 		if err != nil {
@@ -236,9 +250,31 @@ func (a *app) waitCluster(ctx context.Context, op, cluster string, generation fl
 			generation = currentGeneration
 		}
 		progress := fmt.Sprintf("%s; generation %.0f/%.0f; %s", phase, observedGeneration, generation, message)
-		certifying := phase == "Degraded" && gtidCertificationInProgress(observed)
+		inProgress, blocked := gtidCertificationState(observed)
+		certifying := phase == "Degraded" && inProgress && !blocked
+		settling, settleExpired := false, false
+		switch {
+		case phase != "Degraded" || certifying || blocked:
+			settlingSince = time.Time{}
+		case certificationSeen:
+			// Certification finished during this wait; the cluster stays
+			// Degraded until the next reconcile passes mark it Ready.
+			now := waitClock()
+			if settlingSince.IsZero() {
+				settlingSince = now
+			}
+			settling = true
+			settleExpired = now.Sub(settlingSince) > certificationSettleGrace
+		}
+		// Certification can start while the cluster is Updating or Scaling;
+		// the Degraded run after it still gets the grace.
+		certificationSeen = certificationSeen || inProgress && !blocked
 		if certifying {
 			progress += "; GTID mapping certification in progress"
+		} else if settling && !settleExpired {
+			progress += fmt.Sprintf("; GTID mapping certification finished; waiting up to %s for Ready", certificationSettleGrace)
+		}
+		if certifying || settling {
 			// Certification keeps the wait going; any other failing condition
 			// stays visible so the operator can stop waiting for it.
 			if others := otherFalseConditions(observed); others != "" {
@@ -249,7 +285,10 @@ func (a *app) waitCluster(ctx context.Context, op, cluster string, generation fl
 			fmt.Fprintf(a.opts.Err, "Cluster %s: %s\n", cluster, progress)
 			last, lastPrinted = progress, time.Now()
 		}
-		if phase == "Error" || phase == "Degraded" && !certifying {
+		if settleExpired {
+			return fmt.Errorf("cluster %s is %s: %s (still Degraded %s after GTID mapping certification finished)", cluster, phase, message, certificationSettleGrace)
+		}
+		if phase == "Error" || phase == "Degraded" && !certifying && !settling {
 			return fmt.Errorf("cluster %s is %s: %s", cluster, phase, message)
 		}
 		targetPhase := "Ready"
@@ -269,34 +308,39 @@ func (a *app) waitCluster(ctx context.Context, op, cluster string, generation fl
 	}
 }
 
-// gtidCertificationInProgress recognizes the transient Degraded phase of a PXC
-// cluster whose newly admitted members are still certifying their replicated
-// GTID mapping. The server bounds certification and then reports it Blocked,
-// which ends the wait like any other failure.
-func gtidCertificationInProgress(observed any) bool {
+// gtidCertificationState recognizes the transient Degraded phase of a PXC
+// cluster whose newly admitted (or restored) members are still certifying
+// their replicated GTID mapping. The server bounds certification and then
+// reports it Blocked; Blocked and an observed mixed SID mapping are terminal
+// and end the wait like any other failure.
+func gtidCertificationState(observed any) (inProgress, blocked bool) {
 	conditions, _ := nested(observed, "status", "conditions").([]any)
-	inProgress := false
 	for _, raw := range conditions {
 		condition, _ := raw.(map[string]any)
 		switch condition["reason"] {
 		case "GTIDMappingCertificationInProgress":
 			inProgress = inProgress || condition["status"] != "False"
-		case "GTIDMappingCertificationBlocked":
-			return false
+		case "GTIDMappingCertificationBlocked", "ObservedMixedGTIDMapping":
+			blocked = true
 		}
 	}
-	return inProgress
+	return inProgress, blocked
 }
 
 // otherFalseConditions summarizes False conditions other than certification
-// itself and the Ready aggregate that mirrors the Degraded phase.
+// itself, the Ready aggregate that mirrors the Degraded phase, and Locked,
+// whose False status is the healthy unlocked state.
 func otherFalseConditions(observed any) string {
 	conditions, _ := nested(observed, "status", "conditions").([]any)
 	var out []string
 	for _, raw := range conditions {
 		condition, _ := raw.(map[string]any)
 		kind, _ := condition["type"].(string)
-		if condition["status"] != "False" || kind == "Ready" || kind == "GTIDMappingCertified" {
+		if condition["status"] != "False" {
+			continue
+		}
+		switch kind {
+		case "Ready", "GTIDMappingCertified", "RestoreGTIDCertified", "Locked":
 			continue
 		}
 		entry := kind
