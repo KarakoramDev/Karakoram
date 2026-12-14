@@ -36,6 +36,9 @@ type fakeAPI struct {
 	replaceContainers    bool
 	loseAutoscalingReply bool
 	autoscalingWrites    int
+	// rejectUndeployedStop models the platform refusing to stop a stack
+	// that was never deployed (HTTP 400 serviceStackIsReadyToDeploy).
+	rejectUndeployedStop bool
 }
 
 func newFakeAPI(t *testing.T) *httptest.Server {
@@ -272,6 +275,10 @@ func (f *fakeAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			s.Status = "ACTIVE"
 			respond(f.process(id))
 		case "stop":
+			if f.rejectUndeployedStop && s.Status == "READY_TO_DEPLOY" {
+				fakeError(w, 400, "serviceStackIsReadyToDeploy")
+				return
+			}
 			s.Status = "STOPPED"
 			respond(f.process(id))
 		case "enable-subdomain-access":

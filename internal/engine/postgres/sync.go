@@ -777,6 +777,11 @@ func (p *Core) Sync(ctx context.Context, rc *engine.Context) (result engine.Resu
 		if desiredComponent(rc, m).Replicas == 0 {
 			continue
 		}
+		if m.RuntimeRecovery.VolumeLost && (m.Removing || m.Retirement != "" || s.Replacement != nil && s.Replacement.Old == m.Name) {
+			// A lost member re-imported by runtime recovery is retired by its
+			// replacement; never deploy its runtime onto a missing volume.
+			continue
+		}
 		if m.Stage == "imported" {
 			rc.SyncWait = fmt.Sprintf("deploying imported runtime %s", m.Name)
 			spec, e := p.runtimeSpec(rc, m)

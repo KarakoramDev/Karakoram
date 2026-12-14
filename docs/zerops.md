@@ -241,10 +241,10 @@ services by hand. With a v0.4.11 or older control plane, a missing member
 service blocked PostgreSQL HA reconciliation (since v0.2.0) and MySQL Group
 Replication/PXC reconciliation (since v0.4.0) with
 `zerops: service MEMBER not found`, and queued replacements stayed `Pending`;
-see [the known issue](limitations.md#zerops-deleted-member-service). A
-PostgreSQL HA member that lost both its service and its volume still can't be
-replaced on Zerops, and deleting its re-imported service leaves every reconcile
-failing with `zerops: service MEMBER not found`; see
+see [the known issue](limitations.md#zerops-deleted-member-service). Before
+v0.5.1, a PostgreSQL HA member that lost both its service and its volume
+couldn't be replaced on Zerops; v0.5.1 deletes the re-imported, never-deployed
+service by its recorded ID before replacing the member; see
 [known issues in v0.5.0](limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 
 See [Limitations](limitations.md) for shared control-plane, security, networking and engine constraints, and [Operations and troubleshooting](operations.md) for recovery procedures.

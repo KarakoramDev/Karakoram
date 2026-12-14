@@ -72,6 +72,16 @@ func (p *Core) replaceMember(ctx context.Context, rc *engine.Context, op *domain
 			return result, engine.Invalid("invalid replacement request")
 		}
 		old := s.find(payload.Member)
+		if last := s.LastReplacement; old == nil && last != nil && last.Old == payload.Member {
+			// Queued behind the replacement that already retired this
+			// member, e.g. an operator request behind automatic volume
+			// recovery: converge on its result instead of failing.
+			message := fmt.Sprintf("Member %s was already replaced by %s in operation %s", last.Old, last.New, last.Operation)
+			if payload.Relocate {
+				message += "; the requested move was not applied"
+			}
+			return engine.OpResult{Done: true, Message: message}, nil
+		}
 		if old == nil || old.Role != "data" {
 			return result, engine.Invalid("replacement target must be a data member")
 		}
@@ -215,6 +225,7 @@ func (p *Core) advanceReplacement(ctx context.Context, rc *engine.Context, s *st
 		cp.Stage = "done"
 	case "done":
 		s.Replacement = nil
+		s.LastReplacement = &replacementState{Operation: cp.Operation, Old: cp.Old, New: cp.New, Stage: cp.Stage}
 		return engine.OpResult{Done: true, Checkpoint: mustReplacementCheckpoint(cp)}, nil
 	default:
 		return result, fmt.Errorf("unknown replacement checkpoint %q", cp.Stage)

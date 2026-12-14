@@ -465,13 +465,25 @@ or etcd and the remaining voters, each with a verified linearizable read, keep
 a quorum. Only then is the new member admitted as an etcd learner. A
 replacement left waiting by an older control plane moves back to eviction after
 the upgrade. Agents report etcd membership failures with their cause instead of
-a bare HTTP 409. Not fixed on Zerops when the member lost its service together
-with its volume: the re-imported service is never deployed and Zerops refuses
-to stop it, so replacement attempts fail with
-`zerops HTTP 400 serviceStackIsReadyToDeploy` and `replace-member` stays
-`Running`. Do not delete the re-imported service by hand; restore the latest
-backup into a new cluster; see
+a bare HTTP 409.
+
+**Lost service and volume (fixed in v0.5.1):** if runtime recovery recreated
+the member's runtime before its volume was lost, that runtime was never
+deployed, and Zerops refuses to stop a never-deployed service. In v0.5.0
+replacement attempts fail on Zerops with
+`zerops HTTP 400 serviceStackIsReadyToDeploy` and
+`replace-member` stays `Running`; see
 [known issues in v0.5.0](../limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
+From v0.5.1,
+replacement fences it by deleting its exact recorded service ID instead, only
+after re-confirming the volume loss and while the member's own agent can't be
+reached, and waits until that identity is confirmed absent. A service under
+the same hostname that doesn't carry this member's recorded service ID is
+never deleted; it blocks the replacement with a conflict. The lost member is
+never deployed again. Don't downgrade the control plane to v0.5.0 while such a
+replacement is in progress.
+A `replace-member` queued behind a completed replacement of the same member,
+for example behind the automatic one, completes with that result.
 
 With a v0.4.11 or older control plane (since v0.2.0), both automatic and
 explicit replacement kept retrying `POST /v1/postgres/etcd-member: HTTP 409`:
@@ -545,9 +557,10 @@ a missing runtime as stopped; a live recorded identity cannot authorize etcd
 removal or predecessor retirement. A queued `replace-member` remains claimable
 once existing maintenance settles; survivor and etcd quorum checks still apply.
 Authentication, identity mismatches and transient API failures remain errors.
-On Zerops, a member whose service is deleted while its replacement after the
-loss of its service and volume is in flight is not yet reported
-`MemberRuntimeAbsent`; see
+Before v0.5.1, on Zerops, deleting the service of a member whose replacement
+after the loss of its service and volume was in flight left every reconcile
+failing; from v0.5.1 the lost member is never deployed again and the
+replacement proceeds; see
 [known issues in v0.5.0](../limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 
 Terminal replacement failure transfers its existing journal to ordinary

@@ -34,6 +34,7 @@ type state struct {
 	GroupRepositoryIncarnations  map[int]int               `json:"groupRepositoryIncarnations,omitempty"`
 	CitusScale                   *citusScaleState          `json:"citusScale,omitempty"`
 	Replacement                  *replacementState         `json:"replacement,omitempty"`
+	LastReplacement              *replacementState         `json:"lastReplacement,omitempty"`
 	Upgrade                      *upgradeState             `json:"upgrade,omitempty"`
 	Rolling                      *rollingState             `json:"rolling,omitempty"`
 	RestoreRecovery              *domain.Operation         `json:"restoreRecovery,omitempty"`
