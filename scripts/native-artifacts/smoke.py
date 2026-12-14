@@ -406,7 +406,6 @@ if name == 'supabase-realtime':
     subprocess.run(['apt-get', 'install', '-y', 'python3-websocket'], check=True)
     env.update(fixture['realtime']['environment'])
     env['JWT_SECRET'] = fixture['realtime']['tenantJWTSecret']
-    env['KARAKORAM_REALTIME_TENANT_JWT_SECRET'] = env['JWT_SECRET']
     Path(env['HOME']).mkdir(parents=True, exist_ok=True)
     version = json.loads(Path('/opt/artifact/manifest.json').read_text())['version']
     native_root = Path('/opt/karakoram')/(name+'-'+version)
@@ -465,7 +464,13 @@ for command in {
     'supabase-supavisor':[['/opt/artifact/app/bin/migrate']],
     'supabase-logflare':[['/opt/artifact/app/bin/logflare','eval','Logflare.Release.migrate']],
 }.get(name,[]):
-    subprocess.run(command,env=env,stdout=log,stderr=log,check=True,cwd='/opt/artifact/app')
+    command_env = env
+    if name == 'supabase-realtime' and command[1:2] == ['eval']:
+        command_env = env | {
+            'KARAKORAM_REALTIME_TENANT_JWT_SECRET': env['JWT_SECRET'],
+            'KARAKORAM_REALTIME_SEED_FINGERPRINT': fixture['realtime']['seedFingerprint'],
+        }
+    subprocess.run(command,env=command_env,stdout=log,stderr=log,check=True,cwd='/opt/artifact/app')
 if name == 'supabase-supavisor':
     tenant = """
     {:ok, _} = Application.ensure_all_started(:supavisor)

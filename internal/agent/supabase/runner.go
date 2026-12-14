@@ -32,17 +32,19 @@ var _ agent.Engine = (*Runner)(nil)
 
 // Runner is registered for engine supabase; its zero value is ready for use.
 type Runner struct {
-	mu             sync.RWMutex
-	spec           sbspec.Spec
-	applied        bool
-	digest         [32]byte
-	preparedDigest [32]byte
-	prepared       bool
-	forward        *forwarder
-	metaBridge     *http.Server
-	studioIngress  *http.Server
-	shipCancel     context.CancelFunc
-	storage        storageProbe
+	mu                sync.RWMutex
+	spec              sbspec.Spec
+	applied           bool
+	digest            [32]byte
+	preparedDigest    [32]byte
+	prepared          bool
+	forward           *forwarder
+	realtimeAddress   string
+	stopRealtimePeers func()
+	metaBridge        *http.Server
+	studioIngress     *http.Server
+	shipCancel        context.CancelFunc
+	storage           storageProbe
 }
 
 func (*Runner) Name() string        { return sbspec.Engine }
@@ -67,13 +69,21 @@ func (r *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	if err := validateService(s); err != nil {
 		return nil, err
 	}
-	process, files, err := Render(s, n.DataDir())
+	address := ""
+	if s.Component == "realtime" && s.RealtimeCluster != nil {
+		var err error
+		address, err = realtimeMemberAddress(ctx, s, (&net.Dialer{Timeout: 3 * time.Second}).DialContext)
+		if err != nil {
+			return nil, err
+		}
+	}
+	process, files, err := Render(s, n.DataDir(), address)
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256(c.EngineSpec)
 	r.mu.RLock()
-	old, applied, changed := r.spec, r.applied, r.digest != digest
+	old, applied, changed := r.spec, r.applied, r.digest != digest || r.realtimeAddress != address
 	r.mu.RUnlock()
 	if !applied {
 		changed = true
@@ -121,7 +131,24 @@ func (r *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	}
 	protected.Close()
 	if changed {
+		var peers *realtimePeers
+		if address != "" {
+			// Resolve before taking the lock: a slow lookup must not block status.
+			peers = &realtimePeers{
+				upstream: s.Upstreams["realtime"],
+				ipv6:     s.DatabaseIPv6,
+				lookup:   net.DefaultResolver.LookupIP,
+				write:    n.WriteFile,
+			}
+			previous, _ := os.ReadFile(filepath.Join(n.DataDir(), "karakoram", realtimePeersPath))
+			peers.last = string(previous)
+			_ = peers.refresh(ctx)
+		}
 		r.mu.Lock()
+		if r.stopRealtimePeers != nil {
+			r.stopRealtimePeers()
+			r.stopRealtimePeers = nil
+		}
 		if r.forward != nil {
 			r.forward.stop()
 			r.forward = nil
@@ -167,6 +194,9 @@ func (r *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 			f.start(context.Background())
 			r.forward = f
 		}
+		if peers != nil {
+			r.stopRealtimePeers = peers.start()
+		}
 		r.mu.Unlock()
 	}
 	if err := n.Configure(s.Component, process); err != nil {
@@ -198,10 +228,14 @@ func (r *Runner) Apply(ctx context.Context, n *agent.Node, c agentapi.MemberConf
 	}
 	r.mu.Lock()
 	r.spec = s
+	r.realtimeAddress = address
 	r.applied = true
 	r.digest = digest
 	if changed && s.VectorSinkURL != "" {
 		secrets := []string{s.JWTSecret, s.JWTKeys, s.ServiceRoleKey, s.SecretKey, s.ServiceAsymmetricJWT, s.Studio.DashboardPassword, s.Auth.SMTP.Password, s.Storage.SecretKey, s.Storage.ProtocolSecretKey, s.SecretKeyBase, s.VaultEncKey, s.RealtimeDBEncKey, s.LogflarePrivateToken, s.LogflarePublicToken, s.VectorSinkToken, s.PatroniPassword}
+		if s.RealtimeCluster != nil {
+			secrets = append(secrets, s.RealtimeCluster.Cookie)
+		}
 		for _, password := range s.DBRoles {
 			secrets = append(secrets, password)
 		}
@@ -287,7 +321,16 @@ func (r *Runner) BeforeStart(ctx context.Context, n *agent.Node, name string) er
 	if name != s.Component {
 		return errors.New("process does not match the configured Supabase component")
 	}
-	process, _, err := Render(s, n.DataDir())
+	// Apply may not have completed since an agent restart; derive the member
+	// address from the payload rather than from earlier in-memory state.
+	address := ""
+	if s.Component == "realtime" && s.RealtimeCluster != nil {
+		var err error
+		if address, err = realtimeMemberAddress(ctx, s, (&net.Dialer{Timeout: 3 * time.Second}).DialContext); err != nil {
+			return err
+		}
+	}
+	process, _, err := Render(s, n.DataDir(), address)
 	if err != nil {
 		return err
 	}
@@ -314,7 +357,20 @@ func (r *Runner) prepare(ctx context.Context, s sbspec.Spec, process agent.Proce
 // application configuration before changing only the environment read by seeds.
 const realtimeSeed = `{:ok, _} = Application.ensure_all_started(:realtime)
 System.put_env("API_JWT_SECRET", System.fetch_env!("KARAKORAM_REALTIME_TENANT_JWT_SECRET"))
-Realtime.Release.seeds(Realtime.Repo)`
+fingerprint = System.fetch_env!("KARAKORAM_REALTIME_SEED_FINGERPRINT")
+Realtime.Repo.checkout(fn ->
+  Realtime.Repo.query!("SELECT pg_advisory_lock(hashtext('karakoram/realtime-seed'))")
+  try do
+    Realtime.Repo.query!("CREATE TABLE IF NOT EXISTS _realtime.karakoram_seed (id integer PRIMARY KEY CHECK (id = 1), fingerprint text NOT NULL)")
+    stored = Realtime.Repo.query!("SELECT fingerprint FROM _realtime.karakoram_seed WHERE id = 1 AND EXISTS (SELECT 1 FROM _realtime.tenants WHERE external_id = $1)", ["realtime-dev"])
+    unless stored.rows == [[fingerprint]] do
+      Realtime.Release.seeds(Realtime.Repo)
+      Realtime.Repo.query!("INSERT INTO _realtime.karakoram_seed (id, fingerprint) SELECT 1, $1 WHERE EXISTS (SELECT 1 FROM _realtime.tenants WHERE external_id = $2) ON CONFLICT (id) DO UPDATE SET fingerprint = EXCLUDED.fingerprint", [fingerprint, "realtime-dev"])
+    end
+  after
+    Realtime.Repo.query!("SELECT pg_advisory_unlock(hashtext('karakoram/realtime-seed'))")
+  end
+end)`
 
 // Prepare runs upstream release migrations and tenant seed before foreground
 // startup. Output is intentionally discarded: migration tools may echo URLs.
@@ -339,7 +395,9 @@ func Prepare(ctx context.Context, s sbspec.Spec, p agent.ProcessSpec, dataDir st
 		cmd.Dir = p.Dir
 		cmd.Env = append([]string{"PATH=" + filepath.Join(s.InstallDir, "bin") + ":/usr/local/bin:/usr/bin:/bin"}, p.Env...)
 		if s.Component == "realtime" && len(args) > 1 && args[1] == "eval" {
-			cmd.Env = append(cmd.Env, "KARAKORAM_REALTIME_TENANT_JWT_SECRET="+s.JWTSecret)
+			cmd.Env = append(cmd.Env,
+				"KARAKORAM_REALTIME_TENANT_JWT_SECRET="+s.JWTSecret,
+				"KARAKORAM_REALTIME_SEED_FINGERPRINT="+realtimeSeedFingerprint(s, p.Env))
 		}
 		err := cmd.Run()
 		cancel()
@@ -497,6 +555,13 @@ func (r *Runner) status(ctx context.Context, n *agent.Node) sbspec.Status {
 		status.Message = err.Error()
 	} else {
 		status.Ready = true
+		if s.Component == "realtime" && s.RealtimeCluster != nil {
+			status.RealtimeClusterNodes = readRealtimeNodes(n.DataDir(), time.Now())
+			if status.RealtimeClusterNodes == 0 {
+				status.Ready = false
+				status.Message = "Realtime cluster keeper observation is missing or stale"
+			}
+		}
 		if s.Component == "storage" {
 			at, message := r.storage.check(ctx, s.Storage)
 			status.StorageS3CheckedAt = &at

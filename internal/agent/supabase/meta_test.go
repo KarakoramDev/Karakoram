@@ -89,14 +89,14 @@ func TestStudioMetaBridgeInjectsServiceCredential(t *testing.T) {
 	}
 }
 func TestMetaAndStudioLoopbackRendering(t *testing.T) {
-	p, _, err := Render(testSpec("meta"), "/data")
+	p, _, err := Render(testSpec("meta"), "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !contains(p.Env, "PG_META_HOST=127.0.0.1") || !contains(p.Env, "PG_META_PORT=8081") {
 		t.Fatal("postgres-meta must bind only its protected loopback listener")
 	}
-	p, _, err = Render(testSpec("studio"), "/data")
+	p, _, err = Render(testSpec("studio"), "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestMetaAndStudioLoopbackRendering(t *testing.T) {
 }
 
 func TestStudioMetaBridgeAvoidsMetaListeners(t *testing.T) {
-	p, _, err := Render(testSpec("meta"), "/data")
+	p, _, err := Render(testSpec("meta"), "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}

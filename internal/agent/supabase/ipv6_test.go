@@ -20,7 +20,7 @@ func TestIPv6NativeConfig(t *testing.T) {
 			for key := range s.Upstreams {
 				s.Upstreams[key] = "[" + configtest.PeerIPv6 + "]:8080"
 			}
-			p, files, err := Render(s, t.TempDir())
+			p, files, err := Render(s, t.TempDir(), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +153,7 @@ func TestIPv4NativeConfig(t *testing.T) {
 			for key := range s.Upstreams {
 				s.Upstreams[key] = configtest.PeerIPv4 + ":8080"
 			}
-			p, files, err := Render(s, t.TempDir())
+			p, files, err := Render(s, t.TempDir(), "")
 			if err != nil {
 				t.Fatal(err)
 			}

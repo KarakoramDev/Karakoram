@@ -6,6 +6,7 @@
 package sbspec
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
@@ -97,6 +98,9 @@ type Spec struct {
 	// RealtimeAdminSecret authenticates only the raw Realtime administration API.
 	// Tenant seeding and client authentication continue using JWTSecret and JWKS.
 	RealtimeAdminSecret string `json:"realtimeAdminSecret"`
+	// RealtimeCluster is the sealed inter-member transport identity shared by
+	// every Realtime member. It is projected only into the Realtime payload.
+	RealtimeCluster *RealtimeCluster `json:"realtimeCluster,omitempty"`
 	// VaultEncKey is Supavisor's independent 32-character hexadecimal key.
 	VaultEncKey string `json:"vaultEncKey"`
 	// Pooler holds the tenant and connection ceilings.
@@ -300,6 +304,52 @@ func (s Spec) Validate() error {
 			}
 		}
 	}
+	if s.RealtimeCluster != nil {
+		if s.Component != "realtime" {
+			return errors.New("realtime cluster identity is only valid for Realtime")
+		}
+		if err := s.RealtimeCluster.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Realtime inter-member listeners. Both bind only to the member's private
+// address and accept only mutually authenticated TLS peers; neither is public.
+const (
+	// RealtimeDistributionPort is the fixed Erlang distribution port (no EPMD).
+	RealtimeDistributionPort = 4370
+	// RealtimeRPCPort is the gen_rpc TLS server and client port.
+	RealtimeRPCPort = 5369
+)
+
+// RealtimeCluster is the sealed transport identity shared by Realtime members:
+// a dedicated per-cluster CA (only this leaf is issued from it), one leaf with
+// server and client authentication, and the distribution cookie.
+type RealtimeCluster struct {
+	// CAPEM is the dedicated Realtime distribution CA certificate.
+	CAPEM string `json:"caPEM"`
+	// CertPEM is the shared member leaf certificate.
+	CertPEM string `json:"certPEM"`
+	// KeyPEM is the shared member leaf private key.
+	KeyPEM string `json:"keyPEM"`
+	// Cookie is the random per-cluster Erlang distribution cookie.
+	Cookie string `json:"cookie"`
+}
+
+var safeCookie = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func (c *RealtimeCluster) validate() error {
+	if !safeCookie.MatchString(c.Cookie) {
+		return errors.New("realtime cluster cookie must be 64 lowercase hexadecimal characters")
+	}
+	if _, err := tls.X509KeyPair([]byte(c.CertPEM), []byte(c.KeyPEM)); err != nil {
+		return errors.New("invalid realtime cluster certificate or key")
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM([]byte(c.CAPEM)) {
+		return errors.New("valid realtime cluster CA PEM is required")
+	}
 	return nil
 }
 
@@ -321,6 +371,10 @@ type Status struct {
 	// GatewayUpstreamHosts reports resolved Envoy hosts, not application health.
 	// Missing observations (including older agents) do not satisfy stack readiness.
 	GatewayUpstreamHosts map[string]int `json:"gatewayUpstreamHosts,omitempty"`
+	// RealtimeClusterNodes counts the Erlang nodes this Realtime member is
+	// connected to, including itself, from a fresh keeper observation. Zero
+	// means unknown (older agents, not clustered or a stale observation).
+	RealtimeClusterNodes int `json:"realtimeClusterNodes,omitempty"`
 }
 
 // ValidateCORSOrigins accepts exact HTTP(S) origins, or a sole wildcard.

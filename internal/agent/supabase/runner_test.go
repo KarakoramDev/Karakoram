@@ -97,7 +97,7 @@ func TestFailedPreparationDoesNotAdvancePreparedDigest(t *testing.T) {
 
 func TestRealtimeAdminCredentialIsIndependent(t *testing.T) {
 	s := testSpec("realtime")
-	process, _, err := Render(s, t.TempDir())
+	process, _, err := Render(s, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func TestCPUpgradeRetainsPreparedSupabaseComponents(t *testing.T) {
 		if json.Unmarshal(config.EngineSpec, &spec) != nil {
 			return false
 		}
-		process, _, err := supabaseagent.Render(spec, root)
+		process, _, err := supabaseagent.Render(spec, root, testRealtimeAddress)
 		if err != nil {
 			return false
 		}
@@ -94,7 +94,7 @@ func TestCPUpgradeRetainsPreparedSupabaseComponents(t *testing.T) {
 		if err := json.Unmarshal(config.EngineSpec, &after); err != nil {
 			t.Fatal(err)
 		}
-		process, _, err := supabaseagent.Render(after, root)
+		process, _, err := supabaseagent.Render(after, root, testRealtimeAddress)
 		if err != nil || after.Version != before.Version || after.InstallDir != before.InstallDir || process.Binary != executable {
 			t.Fatalf("CP-only upgrade activated an unprepared %s artifact: %v", name, err)
 		}

@@ -10,7 +10,7 @@ import (
 func TestRenderGatewayCORSAllowlist(t *testing.T) {
 	s := testSpec("gateway")
 	s.CORSOrigins = []string{"https://app.example.test"}
-	_, files, err := Render(s, t.TempDir())
+	_, files, err := Render(s, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestRenderGatewayCORSAllowlist(t *testing.T) {
 
 func TestRenderPostgRESTUpstreamSchemas(t *testing.T) {
 	s := testSpec("rest")
-	process, _, err := Render(s, t.TempDir())
+	process, _, err := Render(s, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestRenderPostgRESTUpstreamSchemas(t *testing.T) {
 		t.Fatal("PostgREST fallback diverges from the pinned upstream schema list")
 	}
 	s.REST.Schemas = []string{"custom", "graphql_public"}
-	process, _, err = Render(s, t.TempDir())
+	process, _, err = Render(s, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

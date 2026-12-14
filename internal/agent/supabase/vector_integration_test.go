@@ -52,7 +52,7 @@ func TestNativeVector(t *testing.T) {
 	s.LogflarePublicToken = "test-ingestion-token"
 	s.VectorSinkToken = "test-vector-token"
 	s.Upstreams["analytics"] = u.Host
-	p, files, err := Render(s, root)
+	p, files, err := Render(s, root, "")
 	if err != nil {
 		t.Fatal(err)
 	}

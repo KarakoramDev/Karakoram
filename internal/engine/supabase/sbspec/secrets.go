@@ -16,6 +16,7 @@ func (s Spec) ProjectSecrets() Spec {
 	s.Studio.DashboardUsername, s.Studio.DashboardPassword, s.Studio.MetaCryptoKey = "", "", ""
 	s.SecretKeyBase, s.RealtimeDBEncKey, s.VaultEncKey = "", "", ""
 	s.RealtimeAdminSecret = ""
+	s.RealtimeCluster = nil
 	s.LogflarePublicToken, s.LogflarePrivateToken = "", ""
 	s.Functions = nil
 	if s.Component != "vector" && s.VectorSinkURL == "" {
@@ -39,6 +40,7 @@ func (s Spec) ProjectSecrets() Spec {
 		roles = []string{"supabase_admin"}
 		s.JWTSecret, s.JWKS, s.AnonKey = all.JWTSecret, all.JWKS, all.AnonKey
 		s.SecretKeyBase, s.RealtimeDBEncKey = all.SecretKeyBase, all.RealtimeDBEncKey
+		s.RealtimeCluster = all.RealtimeCluster
 		s.RealtimeAdminSecret = all.RealtimeAdminSecret
 	case "storage":
 		roles = []string{"supabase_storage_admin"}

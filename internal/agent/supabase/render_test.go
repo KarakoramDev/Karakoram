@@ -39,7 +39,7 @@ func TestRenderComponents(t *testing.T) {
 			if err := validateService(s); err != nil {
 				t.Fatal(err)
 			}
-			p, files, err := Render(s, "/data")
+			p, files, err := Render(s, "/data", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,7 +68,7 @@ func TestRenderComponents(t *testing.T) {
 func TestVectorModernHTTPConfiguration(t *testing.T) {
 	s := testSpec("vector")
 	s.VectorSinkToken = "literal-${NOT_AN_ENV_VAR}"
-	p, files, err := Render(s, "/data")
+	p, files, err := Render(s, "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestStorageImgproxyV4Contract(t *testing.T) {
 	storage := testSpec("storage")
 	storage.Upstreams["imgproxy"] = "images.example:5001"
 	storage.Storage.ImageTransformation = true
-	process, _, err := Render(storage, t.TempDir())
+	process, _, err := Render(storage, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestStorageImgproxyV4Contract(t *testing.T) {
 		}
 	}
 	storage.Storage.ImageTransformation = false
-	process, _, err = Render(storage, t.TempDir())
+	process, _, err = Render(storage, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestStorageImgproxyV4Contract(t *testing.T) {
 		t.Fatal("image transformations cannot be disabled")
 	}
 
-	process, _, err = Render(testSpec("imgproxy").ProjectSecrets(), t.TempDir())
+	process, _, err = Render(testSpec("imgproxy").ProjectSecrets(), t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestStoragePatchEnvironmentCompatibility(t *testing.T) {
 		s := testSpec("storage")
 		s.Storage.Endpoint = "https://s3.example/prefix%20with%20spaces"
 		s.Storage.FileSizeLimit = limit
-		p, files, err := Render(s, "/data")
+		p, files, err := Render(s, "/data", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +212,7 @@ func TestStorageNativeSmokeEnvironment(t *testing.T) {
 	s.Storage.TLS = false
 	s.Storage.ImageTransformation = true
 	s.Upstreams["imgproxy"] = "127.0.0.1:5001"
-	_, files, err := Render(s, "/data")
+	_, files, err := Render(s, "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestBEAMDistributionIsPrivate(t *testing.T) {
 	for _, component := range []string{"realtime", "pooler", "analytics"} {
 		t.Run(component, func(t *testing.T) {
 			s := testSpec(component)
-			p, files, err := Render(s, t.TempDir())
+			p, files, err := Render(s, t.TempDir(), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,7 +278,7 @@ func TestBEAMDistributionIsPrivate(t *testing.T) {
 			if !strings.Contains(environment["ERL_AFLAGS"], "+S 2:2 +SDcpu 1 +SDio 1") {
 				t.Fatal("BEAM scheduler limits lost")
 			}
-			projected, _, err := Render(s.ProjectSecrets(), t.TempDir())
+			projected, _, err := Render(s.ProjectSecrets(), t.TempDir(), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -286,7 +286,7 @@ func TestBEAMDistributionIsPrivate(t *testing.T) {
 				t.Fatal("cookie changed across rendering or secret projection")
 			}
 			s.DBRoles["supabase_admin"] = "another-cluster-password"
-			other, _, err := Render(s, t.TempDir())
+			other, _, err := Render(s, t.TempDir(), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -294,7 +294,7 @@ func TestBEAMDistributionIsPrivate(t *testing.T) {
 				t.Fatal("different cluster secret reused distribution cookie")
 			}
 			delete(s.DBRoles, "supabase_admin")
-			if _, _, err := Render(s, t.TempDir()); err == nil {
+			if _, _, err := Render(s, t.TempDir(), ""); err == nil {
 				t.Fatal("missing secret material produced a guessable cookie")
 			}
 		})
@@ -306,7 +306,7 @@ func TestComponentListenerAddressFamily(t *testing.T) {
 		for _, ipv6 := range []bool{false, true} {
 			s := testSpec(component)
 			s.DatabaseIPv6 = ipv6
-			p, files, err := Render(s, t.TempDir())
+			p, files, err := Render(s, t.TempDir(), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -352,7 +352,7 @@ func TestComponentListenerAddressFamily(t *testing.T) {
 }
 func TestCredentialURLEscaping(t *testing.T) {
 	s := testSpec("functions")
-	p, _, err := Render(s, "/data")
+	p, _, err := Render(s, "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestFunctionsSourcesAndJWT(t *testing.T) {
 	s := testSpec("functions")
 	s.VerifyJWT = true
 	s.Functions = map[string]map[string]string{"hello": {"index.ts": "Deno.serve(() => new Response('hello'))"}}
-	p, files, err := Render(s, "/data")
+	p, files, err := Render(s, "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,11 +421,11 @@ func TestProjectedSecretsPreserveComponentRendering(t *testing.T) {
 			if err := validateService(projected); err != nil {
 				t.Fatal(err)
 			}
-			wantProcess, wantFiles, err := Render(full, "/data")
+			wantProcess, wantFiles, err := Render(full, "/data", "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			gotProcess, gotFiles, err := Render(projected, "/data")
+			gotProcess, gotFiles, err := Render(projected, "/data", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -438,7 +438,7 @@ func TestProjectedSecretsPreserveComponentRendering(t *testing.T) {
 
 func TestRealtimeClusterStrategy(t *testing.T) {
 	s := testSpec("realtime")
-	process, files, err := Render(s, t.TempDir())
+	process, files, err := Render(s, t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func TestRealtimeGenRPCIsPrivate(t *testing.T) {
 	for _, ipv6 := range []bool{false, true} {
 		s := testSpec("realtime")
 		s.DatabaseIPv6 = ipv6
-		process, files, err := Render(s, t.TempDir())
+		process, files, err := Render(s, t.TempDir(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,7 +482,7 @@ func TestRealtimeGenRPCIsPrivate(t *testing.T) {
 		}
 	}
 	for _, component := range []string{"pooler", "analytics"} {
-		process, _, err := Render(testSpec(component), t.TempDir())
+		process, _, err := Render(testSpec(component), t.TempDir(), "")
 		if err != nil {
 			t.Fatal(err)
 		}

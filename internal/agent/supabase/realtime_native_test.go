@@ -18,7 +18,7 @@ func TestRealtimeNativeFixture(t *testing.T) {
 	s.Database = "smoke"
 	s.Version = "2.153.3"
 	s.InstallDir = "/opt/artifact"
-	p, _, err := Render(s, "/tmp/native-render")
+	p, _, err := Render(s, "/tmp/native-render", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,10 @@ func TestRealtimeNativeFixture(t *testing.T) {
 		bootstrap.WriteString(step.SQL)
 		bootstrap.WriteByte('\n')
 	}
-	fixture := map[string]any{"environment": environment, "bootstrap": bootstrap.String(), "seed": realtimeSeed, "tenantJWTSecret": s.JWTSecret}
+	fixture := map[string]any{
+		"environment": environment, "bootstrap": bootstrap.String(), "seed": realtimeSeed,
+		"tenantJWTSecret": s.JWTSecret, "seedFingerprint": realtimeSeedFingerprint(s, p.Env),
+	}
 	data, err := json.Marshal(fixture)
 	if err != nil {
 		t.Fatal(err)

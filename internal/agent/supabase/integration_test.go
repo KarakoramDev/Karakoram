@@ -139,7 +139,7 @@ func TestNativeAPI(t *testing.T) {
 		if err := s.Validate(); err != nil {
 			t.Fatal(err)
 		}
-		p, files, err := Render(s, root)
+		p, files, err := Render(s, root, "")
 		if err != nil {
 			t.Fatal(err)
 		}

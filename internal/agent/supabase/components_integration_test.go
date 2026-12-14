@@ -152,7 +152,7 @@ func TestNativeAdditionalComponents(t *testing.T) {
 		if err := validateService(s); err != nil {
 			t.Fatal(err)
 		}
-		p, files, err := Render(s, root)
+		p, files, err := Render(s, root, "")
 		if err != nil {
 			t.Fatal(err)
 		}

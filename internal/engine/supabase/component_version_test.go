@@ -21,6 +21,10 @@ import (
 	"github.com/KarakoramDev/Karakoram/internal/infra"
 )
 
+// testRealtimeAddress is the member address rendered for clustered Realtime
+// specs; other components ignore it.
+const testRealtimeAddress = "192.0.2.10"
+
 func TestLegacyComponentVersionsWaitForRollout(t *testing.T) {
 	for _, failure := range []string{"none", "rejected", "lost-receipt", "failed-receipt"} {
 		t.Run(failure, func(t *testing.T) { testLegacyComponentVersionsWaitForRollout(t, failure) })
@@ -85,7 +89,7 @@ func testLegacyComponentVersionsWaitForRollout(t *testing.T, failure string) {
 			t.Fatalf("%s legacy rendering selected %s", def.Name, sp.Version)
 		}
 		// The member filesystem has only the old executable location.
-		process, _, err := supabaseagent.Render(sp, root)
+		process, _, err := supabaseagent.Render(sp, root, testRealtimeAddress)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +125,7 @@ func testLegacyComponentVersionsWaitForRollout(t *testing.T, failure string) {
 		if json.Unmarshal(config.EngineSpec, &spec) != nil {
 			return false
 		}
-		process, _, err := supabaseagent.Render(spec, root)
+		process, _, err := supabaseagent.Render(spec, root, testRealtimeAddress)
 		if err != nil {
 			return false
 		}
@@ -153,7 +157,7 @@ func testLegacyComponentVersionsWaitForRollout(t *testing.T, failure string) {
 		if err := json.Unmarshal(config.EngineSpec, &sp); err != nil {
 			t.Fatal(err)
 		}
-		process, _, err := supabaseagent.Render(sp, root)
+		process, _, err := supabaseagent.Render(sp, root, testRealtimeAddress)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +269,7 @@ func (b *componentSubmissionBackend) Deploy(ctx context.Context, name string, de
 	if err := json.Unmarshal(config.EngineSpec, &installed); err != nil {
 		return infra.Op{}, err
 	}
-	oldProcess, _, err := supabaseagent.Render(installed, b.root)
+	oldProcess, _, err := supabaseagent.Render(installed, b.root, testRealtimeAddress)
 	if err != nil {
 		return infra.Op{}, err
 	}
@@ -275,7 +279,7 @@ func (b *componentSubmissionBackend) Deploy(ctx context.Context, name string, de
 	}
 	prepared := installed
 	prepared.Version, prepared.InstallDir = a.Version, "/opt/karakoram/"+a.Name+"-"+a.Version
-	process, _, err := supabaseagent.Render(prepared, b.root)
+	process, _, err := supabaseagent.Render(prepared, b.root, testRealtimeAddress)
 	if err != nil {
 		return infra.Op{}, err
 	}

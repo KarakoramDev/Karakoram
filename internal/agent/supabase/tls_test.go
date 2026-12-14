@@ -13,7 +13,7 @@ func TestDatabaseTLSRendering(t *testing.T) {
 		t.Run(component, func(t *testing.T) {
 			s := testSpec(component)
 			s.DatabaseTLS = true
-			p, _, err := Render(s, "/data")
+			p, _, err := Render(s, "/data", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -47,7 +47,7 @@ func TestStudioMetadataConnectionTLS(t *testing.T) {
 			s.DatabaseTLS = enabled
 			s.Database = "application database/?"
 			s.DBRoles["postgres"] = "database-password"
-			p, _, err := Render(s, "/data")
+			p, _, err := Render(s, "/data", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,7 +79,7 @@ func TestStudioMetadataConnectionTLS(t *testing.T) {
 func TestPoolerNativeReleaseAndTenantCA(t *testing.T) {
 	s := testSpec("pooler")
 	s.DatabaseTLS = true
-	p, files, err := Render(s, "/data")
+	p, files, err := Render(s, "/data", "")
 	if err != nil {
 		t.Fatal(err)
 	}

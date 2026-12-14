@@ -48,7 +48,7 @@ func artifactLayout(s sbspec.Spec) layout {
 
 // Render returns a native executable and owner-only file contents. It performs
 // no I/O and is shared by the production runner and integration harness.
-func Render(s sbspec.Spec, dataDir string) (agent.ProcessSpec, map[string][]byte, error) {
+func Render(s sbspec.Spec, dataDir, address string) (agent.ProcessSpec, map[string][]byte, error) {
 	l := artifactLayout(s)
 	p := agent.ProcessSpec{Binary: l.binary, Dir: l.dir}
 	files := map[string][]byte{}
@@ -153,12 +153,10 @@ func Render(s sbspec.Spec, dataDir string) (agent.ProcessSpec, map[string][]byte
 			env["REALTIME_IP_VERSION"] = "ipv6"
 		}
 		set(map[string]string{"PORT": "4000", "DB_HOST": dbhost, "DB_PORT": dbport, "DB_USER": "supabase_admin", "DB_PASSWORD": s.DBRoles["supabase_admin"], "DB_NAME": s.Database, "DB_AFTER_CONNECT_QUERY": "SET search_path TO _realtime", "DB_ENC_KEY": s.RealtimeDBEncKey, "API_JWT_SECRET": s.JWTSecret, "SECRET_KEY_BASE": s.SecretKeyBase, "METRICS_JWT_SECRET": s.JWTSecret, "ERL_AFLAGS": "-proto_dist inet_tcp +S 2:2 +SDcpu 1 +SDio 1", "RLIMIT_NOFILE": "10000", "APP_NAME": "realtime", "SEED_SELF_HOST": "true", "RUN_JANITOR": "true", "DISABLE_HEALTHCHECK_LOGGING": "true"})
-		// Only singleton Realtime is admitted: the native release has no
-		// configured inter-member distribution network. Its default POSTGRES
-		// discovery adds a linked DB failure path without connecting peers.
-		// An explicit empty value makes the pinned runtime build no topologies.
+		// Discovery is owned by the agent, not the pinned release's
+		// default POSTGRES topology.
 		env["CLUSTER_STRATEGIES"] = ""
-		// Realtime's internal RPC listener is bound to loopback and must never be reachable.
+		// Legacy singleton RPC stays on loopback.
 		env["GEN_RPC_SOCKET_IP"] = "127.0.0.1"
 		env["API_JWT_SECRET"] = s.RealtimeAdminSecret
 		env["DB_SSL"] = boolstr(s.DatabaseTLS)
@@ -259,10 +257,14 @@ func Render(s sbspec.Spec, dataDir string) (agent.ProcessSpec, map[string][]byte
 	}
 	switch s.Component {
 	case "realtime", "pooler", "analytics":
-		// The pinned releases force distribution on in env.sh. Keep their
-		// local runtime semantics, but never trust the public artifact cookie
-		// or expose distribution/epmd on the member's private network.
-		// All three already receive this random, sealed per-cluster password.
+		if s.Component == "realtime" && s.RealtimeCluster != nil {
+			if err := renderRealtimeCluster(s.RealtimeCluster, dir, address, env, files); err != nil {
+				return p, nil, err
+			}
+			break
+		}
+		// Legacy releases force distribution on in env.sh. Keep it on
+		// loopback without trusting the public artifact cookie.
 		password := s.DBRoles["supabase_admin"]
 		if password == "" {
 			return p, nil, errors.New("missing BEAM distribution secret material")
