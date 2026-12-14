@@ -356,7 +356,9 @@ func (p *Core) Status(ctx context.Context, rc *engine.Context) (status domain.Cl
 	}
 	if healthy && writer && (!clustered(s.Topology) || s.Formation.State == "formed") {
 		status.Phase = domain.PhaseReady
-	} else if s.Formation.State == "formed" {
+	} else if s.Formation.State == "formed" || s.Formation.reforming() {
+		// Full-outage re-formation re-bootstraps an existing cluster: it is
+		// degraded, never Creating again, even while the new epoch bootstraps.
 		status.Phase = domain.PhaseDegraded
 	}
 	if s.Rolling != nil {
