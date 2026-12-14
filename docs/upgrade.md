@@ -4,6 +4,54 @@
 
 Upgrade the control plane and recover its state; engine-version changes are separate operations documented under each engine.
 
+## Upgrading to v0.5.1
+
+When upgrading from v0.4.11 or earlier, first follow
+[upgrading to v0.5.0](#upgrading-to-v050) and the earlier sections it links.
+
+### Supabase Realtime cluster
+
+Supabase Realtime now runs as a multi-node [Erlang](https://www.erlang.org/)
+cluster: enabled counts are 1–5 like the other Supabase components, subject to
+provider horizontal scaling. Members connect over mutually authenticated TLS on
+private ports 4370 (distribution) and 5369 (gen_rpc), using a dedicated
+per-cluster Realtime CA and cookie that the control plane generates and seals.
+See [Realtime cluster](supabase/components.md#realtime-cluster) and its
+[limits](supabase/operations.md#realtime-cluster-behaviour-and-limits).
+
+1. Upgrade the control plane. This does **not** restart Realtime: until its
+   member is redeployed by the v0.5.1 agent rollout, the control plane keeps
+   publishing the unchanged v0.5.0 Realtime configuration (loopback-only
+   distribution), and existing members keep running as before.
+2. Roll member agents with
+   `karactl -n NS clusters upgrade-agents CLUSTER --wait`.
+   When the rollout reaches Realtime, it redeploys the Realtime runtime once
+   (declaring the two private ports) and publishes the clustered
+   configuration with it, so each Realtime instance restarts exactly once and
+   starts with the new distribution flags, cookie, TLS identity and gen_rpc
+   TLS. The control plane generates and seals the Realtime cluster identity at
+   that point. Each restart closes that instance's channels; clients must
+   resubscribe. Plan it inside a maintenance window.
+3. Until the rollout redeploys Realtime, its readiness checks only local
+   health. From that redeploy on, Realtime is ready only when every instance
+   runs the v0.5.1 agent and reports the full cluster size; the rollout's
+   Realtime step waits for that. Until this redeploy, raising the Realtime
+   replica count above its current value (or one) is refused
+   (`RealtimeNotClustered`).
+
+As guidance, don't roll the control plane back to v0.5.0 after
+`upgrade-agents` has moved Realtime to the cluster: v0.5.0 doesn't know the
+cluster transport, so it would publish the singleton configuration again
+(restarting Realtime) and refuse updates that keep more than one Realtime
+replica.
+
+Realtime specs stored with more than one replica, which earlier releases ran as
+independent nodes, become a real cluster after the agent upgrade. The earlier
+procedure of correcting the count to one replica is obsolete; keep or change
+the count as needed. Ports 4370 and 5369 are private runtime ports: never publish
+them. Other workloads on the same private network can reach them, which is why
+mutual TLS is mandatory.
+
 ## Upgrading to v0.5.0
 
 When upgrading from v0.4.10 or earlier, also follow

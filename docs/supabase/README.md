@@ -52,8 +52,11 @@ replacing shared-library files alone is not an extension upgrade.
 On IPv6 private networks, runtime configuration selects IPv6 for GoTrue,
 PostgREST, Storage, Realtime HTTP, Edge Runtime, Logflare HTTP and the Supavisor
 HTTP endpoint, as well as Envoy and the agent's private ingress bridges.
-BEAM distribution/epmd and database-forwarder hops remain local-only IPv4 by
-design; they are not inter-member peer transports. Supavisor's SQL listeners
+Realtime's inter-member cluster transport (Erlang distribution on 4370 and
+gen_rpc on 5369, both mutually authenticated TLS) also uses the private address
+family; see [Realtime cluster](components.md#realtime-cluster). Supavisor and
+Logflare BEAM distribution/epmd and the database-forwarder hops remain
+local-only IPv4 by design; they are not inter-member peer transports. Supavisor's SQL listeners
 also require the v0.4.3 native artifact built with the managed address-family
 patch. Release qualification must rebuild/publish that artifact, update its lock
 digest and verify the pooler's SQL ports over the private IPv6 network; a Go
@@ -126,6 +129,7 @@ Options are a strict object. The PostgreSQL `synchronousMode`, `parameters` and 
 - Application/component versions cannot be selected independently of the release lock.
 - Components and extensions without qualified locked bytes are rejected, even if build recipes exist. A mirror cannot add a missing lock entry.
 - Separate database members do not establish host separation; auxiliary replicas are not a service-level HA guarantee.
+- Realtime runs 1–5 instances as one Erlang cluster; a network partition between them can duplicate or lose Postgres Changes, and removing a node drops its clients' channels and presence. See [Realtime cluster limits](operations.md#realtime-cluster-behaviour-and-limits).
 - Database restores/clones are not complete application/object-store recovery. Preserve control-plane state/master key and protect [S3](https://aws.amazon.com/s3/) objects separately.
 - Public application database clients still inherit [ProxySQL protocol limits](../postgres/access-and-tls.md#proxy-compatibility); the internal leader forwarder does not remove those limits.
 

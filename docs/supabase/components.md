@@ -4,7 +4,7 @@
 
 ## Selection and availability
 
-Each `spec.components.extra.<name>` has `replicas` and `resources`. An absent entry receives defaults; explicit `replicas: 0` disables it. Enabled counts are 1–5, requiring provider horizontal scaling above one, **except Realtime, which supports exactly one enabled replica**. Its native distribution network is not configured, so create/update admission rejects Realtime counts above one instead of running independent nodes as if they shared broadcast/presence. Other components retain their existing bounds. Defaults per service are shared 1 CPU, 1 GiB RAM and 1 GB runtime disk; review aggregate footprint and application requirements. The database/proxy have [separate defaults](../postgres/README.md).
+Each `spec.components.extra.<name>` has `replicas` and `resources`. An absent entry receives defaults; explicit `replicas: 0` disables it. Enabled counts are 1–5, requiring provider horizontal scaling above one. This includes Realtime: its enabled instances form one [Erlang](https://www.erlang.org/) cluster sharing broadcast, presence and tenant coordination (see [Realtime cluster](#realtime-cluster)). All three providers advertise horizontal scaling over their private networks (Zerops private network, Dokploy overlay with DNS round-robin endpoints, Nomad routed CNI). Presets and defaults enable one replica per selected component. Defaults per service are shared 1 CPU, 1 GiB RAM and 1 GB runtime disk; review aggregate footprint and application requirements. The database/proxy have [separate defaults](../postgres/README.md).
 
 Enabled analytics requires at least **1 GiB `minRam`** per replica (with `maxRam` at least as large). The native [Logflare](https://logflare.app/) release exceeds a 512 MiB memory limit during startup, including migrations, despite bounded BEAM schedulers. The default already reserves 1 GiB; admission rejects smaller reservations rather than accepting a stack that repeatedly dies before readiness. This is a startup floor, not production workload sizing.
 
@@ -17,7 +17,7 @@ Acknowledging WAL on keepalives is safe only for this ephemeral cache-invalidati
 | `gateway` | Envoy 1.39.6 | 8000 | Default enabled; supplied |
 | `auth` | GoTrue 2.197.0 | 9999 | Default enabled; supplied |
 | `rest` | PostgREST 14.18 | 3000 | Default enabled; supplied |
-| `realtime` | Realtime 2.153.3 | 4000 | Supplied; singleton only (0 disabled / 1 enabled) |
+| `realtime` | Realtime 2.153.3 | 4000; cluster 4370 distribution / 5369 RPC (mutual TLS) | Supplied; 1–5 enabled instances form one cluster |
 | `storage` | Storage API 1.81.5 (Node 24.22.2) | 5000 | Supplied; requires registered S3 configuration |
 | `imgproxy` | imgproxy 4.0.21 | 5001 | Supplied; requires storage |
 | `meta` | postgres-meta 0.100.0 (Node 22.23.4) | 8080 | Supplied |
@@ -44,7 +44,7 @@ Storage is responsible for object authorization before handing off the source.
 See [upstream compose](https://github.com/supabase/supabase/blob/bc27d2661edd09a5d0b8d76ce33da6d4071a756e/docker/docker-compose.yml)
 and the [pinned Storage renderer](https://github.com/supabase/storage/blob/f31599e188d7c9c854b1daa76a11b41c6d179462/src/storage/renderer/image.ts).
 
-Realtime 2.153.3 crosses the security-fix boundary for [GHSA-2rcv-vpjw-5g6c](https://github.com/supabase/realtime/security/advisories/GHSA-2rcv-vpjw-5g6c) (fixed upstream in 2.146.0). The release retains the singleton deployment, `_realtime` metadata migrations and tenant-owned logical-slot behavior. Administration uses a separate private signing secret; anonymous and service-role tenant credentials cannot administer tenants, including through direct member access. Migrations and tenant seeding run before the service becomes ready; preserve existing database metadata and replication slots during upgrade.
+Realtime 2.153.3 crosses the security-fix boundary for [GHSA-2rcv-vpjw-5g6c](https://github.com/supabase/realtime/security/advisories/GHSA-2rcv-vpjw-5g6c) (fixed upstream in 2.146.0). The release retains the `_realtime` metadata migrations and tenant-owned logical-slot behavior. Administration uses a separate private signing secret; anonymous and service-role tenant credentials cannot administer tenants, including through direct member access. Migrations and tenant seeding run before the service becomes ready; preserve existing database metadata and replication slots during upgrade.
 
 #### Realtime 2.143.3 → 2.153.3 configuration parity
 
@@ -63,11 +63,11 @@ retain upstream defaults.
 | Optional `API_JWT_JWKS` | Still consumed by tenant seeds, not the administration API. |
 | `METRICS_JWT_SECRET` | Remains required and supplied. |
 | `PORT`, `REALTIME_IP_VERSION`, `APP_NAME` | Same HTTP listener, explicit IPv4/IPv6 family and release identity. |
-| `CLUSTER_STRATEGIES=""`, `GEN_RPC_SOCKET_IP` | Empty strategies still disable discovery; RPC binds loopback. DNS empty-string handling changed in 2.149; Karakoram does not emit `DNS_NODES`. Singleton admission remains unchanged. |
-| `ERL_AFLAGS`, `ERL_EPMD_ADDRESS`, `RELEASE_COOKIE` | Same local distribution limits, loopback distribution/epmd and secret-derived cookie. Upstream 2.146 removes Fly-specific release addressing; native local identity remains loopback. |
+| `CLUSTER_STRATEGIES=""`, `GEN_RPC_SOCKET_IP` | Empty strategies still disable libcluster discovery; Karakoram's own keeper connects peers ([Realtime cluster](#realtime-cluster)). gen_rpc binds the member's private address and uses only its SSL driver (`GEN_RPC_SSL_SERVER_PORT`/`GEN_RPC_SSL_CLIENT_PORT` 5369, `GEN_RPC_CERTFILE`, `GEN_RPC_KEYFILE`, `GEN_RPC_CACERTFILE`). DNS empty-string handling changed in 2.149; Karakoram does not emit `DNS_NODES`. |
+| `ERL_AFLAGS`, `POD_IP`, `RELEASE_COOKIE` | Same scheduler limits; distribution uses `-proto_dist inet_tls` (`inet6_tls` on IPv6) with `-ssl_dist_optfile`, `-start_epmd false -erl_epmd_port 4370` and a private-interface bind. `POD_IP` gives the node name `realtime@<private address>`, which upstream 2.153.3 honors; upstream 2.146 removed only Fly-specific addressing. The cookie is a random per-cluster Realtime secret. |
 | `SEED_SELF_HOST`, `RUN_JANITOR`, `DISABLE_HEALTHCHECK_LOGGING`, `RLIMIT_NOFILE` | Same seed, cleanup, logging and release resource settings. |
 | `HOME`, `LANG`, `NODE_ENV` | Common process environment remains unchanged; not a new tenant API contract. |
-| `bin/migrate`; application start then `Realtime.Release.seeds(Realtime.Repo)` | Metadata migrations and idempotent tenant upsert remain supported. Only the seed's environment is changed to the tenant signing secret after runtime admin configuration has been loaded; the temporary `KARAKORAM_REALTIME_TENANT_JWT_SECRET` is native preparation input. 2.153.3 additionally enables the upstream `broadcast_persistence` seed flag. |
+| `bin/migrate`; application start then `Realtime.Release.seeds(Realtime.Repo)` | Metadata migrations remain supported; Ecto's migration lock serializes concurrent `bin/migrate` runs from several members. The upstream seed deletes and re-creates the `realtime-dev` tenant, so Karakoram wraps it: under a PostgreSQL advisory lock it runs the seed only when the tenant is missing or the seed inputs differ from the fingerprint stored in `_realtime.karakoram_seed`. A restarting member therefore does not remove the tenant under live peers. Only the seed's environment is changed to the tenant signing secret after runtime admin configuration has been loaded; the temporary `KARAKORAM_REALTIME_TENANT_JWT_SECRET` is native preparation input. 2.153.3 additionally enables the upstream `broadcast_persistence` seed flag. |
 | `Realtime.Tenants.Migrations.run_migrations(tenant)` | Tenant migrations add message expiry/replay indexes, hashed subscription filters and revocation of migration-table grants. The curated bootstrap includes `dashboard_user`, required by the new revocation. Preserve existing migration ledgers. |
 | Authenticated `GET /api/tenants/realtime-dev/health` | Same private API route; require `data.healthy=true`, not merely HTTP 200 or HEAD. |
 | Websocket join, broadcast, presence and `postgres_changes` | Existing payload contracts remain valid. 2.147 refactors socket tracking; 2.151/2.153 add feature-flagged node/socket join limits, with valid defaults. No renderer override is needed. |
@@ -121,6 +121,79 @@ convergence, not another agent artifact rollout if the instance already runs
 these probes. Storage already retains this credential; metadata's native
 loopback database probe does not require it. Do not bypass authentication or
 fall back to process-only readiness when a serving probe returns HTTP 401.
+
+## Realtime cluster
+
+Every Realtime instance runs as a node of one Erlang cluster, including a
+single enabled instance. Upstream Realtime keeps per-tenant database
+connections and the Postgres Changes poller as one process per tenant across
+the cluster, carries broadcast over gen_rpc, and keeps presence and process
+registries over Erlang distribution
+([upstream architecture](https://github.com/supabase/realtime/blob/v2.153.3/ARCHITECTURE.md)).
+Both transports are required.
+
+**Transport.** Erlang distribution runs over TLS 1.3 with mutual
+authentication (`inet_tls`, or `inet6_tls` on IPv6 private networks) on fixed
+port **4370**. EPMD is not started; nothing listens on 4369. gen_rpc runs only
+over mutually authenticated TLS on port **5369**, with its TCP driver disabled.
+Both listeners bind only the member's private address. Trust comes from a
+dedicated per-cluster Realtime distribution CA, sealed in the control plane and
+separate from the cluster CA that every Supabase component and database member
+trusts. That CA issues one Realtime leaf shared by all Realtime members, valid
+for server and client authentication; it is renewed about 30 days before expiry, which
+restarts all Realtime members together (inside the maintenance window) like
+any other Supabase secret change. A random
+per-cluster cookie is also required. Hostname verification is not used,
+because member addresses are dynamic: possession of a leaf from the Realtime
+CA plus the cookie is the membership credential. Only Realtime members receive
+this material.
+
+Ports 4370 and 5369 are private runtime ports and are never published. Other
+workloads on the same private network (Zerops project network, Dokploy overlay,
+Nomad routed CNI) can reach them, which is why mutual TLS is mandatory rather
+than optional. Supavisor and Logflare keep loopback-only distribution
+([below](#gateway-and-logs)).
+
+**Discovery.** The member agent resolves the Realtime component service name
+every five seconds (Nomad: the watched `/etc/hosts`; Dokploy: DNS round-robin
+task addresses; Zerops: service DNS) in the private address family, and writes
+the result to a peer file. A small Karakoram keeper inside the Erlang VM reads
+that file every five seconds, connects to listed peers it is not connected to,
+and reports the nodes it is connected to. Scale-out and scale-in therefore need
+no restart of existing members, and a healed partition reconnects on the next
+pass. Node names are `realtime@<private address>`; a replacement instance gets a
+new name.
+
+No [libcluster](https://github.com/bitwalker/libcluster) strategy is used
+(`CLUSTER_STRATEGIES` stays empty). The upstream default `POSTGRES` strategy
+uses the cookie as its `LISTEN` channel name, exposing it in SQL text, and
+keeps a linked database notification connection whose failure can exit
+Realtime. DNS polling queries DNS only and only IPv4 A records, so it misses
+Nomad's `/etc/hosts` discovery and IPv6 networks. EPMD connects to its listed
+hosts only at boot, so a partition never heals.
+
+Upstream's unauthenticated `/status` page on port 4000 lists the connected node
+names, and therefore member private addresses, to anyone who can reach port
+4000 on the private network. It reveals no credentials; the gateway does not
+route it.
+
+**Readiness.** Each Realtime agent reports `realtimeClusterNodes`, the number
+of nodes its VM is connected to including itself, from a fresh keeper
+observation. `ComponentsReady` requires every live Realtime instance to report
+exactly the live instance count. An instance seeing fewer peers (partition,
+discovery lag) or more (a stopped instance still connected) keeps the stack
+non-Ready with an instance-scoped message. Readiness covers Erlang
+distribution membership, not each gen_rpc connection. A Realtime member deployed
+before v0.5.1 keeps its singleton configuration and pre-v0.5.1 agents, which do
+not report the count, until the [agent upgrade](operations.md#agent-rollout-and-maintenance-windows)
+redeploys it; until then only local health applies, and its replica count
+cannot be raised above its current value (or one).
+
+Migrations, tenant seeding and the janitor are safe on several nodes: Ecto's
+migration lock serializes migrations, the seed is advisory-locked and
+idempotent (above), and the janitor (`RUN_JANITOR=true`) runs on every node.
+Operational limits of the cluster are in
+[operations](operations.md#realtime-cluster-behaviour-and-limits).
 
 ## Configuration
 
@@ -206,9 +279,12 @@ Both broadcast endpoints use `POST`, matching the pinned Realtime router. The ga
 
 Gateway, PostgREST, Storage, metadata/Studio private proxies and [Vector](https://vector.dev/) ingestion follow the provider's private address family. IPv6 proxies retain IPv4 loopback health access. Raw Studio stays on `127.0.0.1:3000`; its authenticated private ingress is port `3002`. Vector uses `[::]:9002` on IPv6 providers and `0.0.0.0:9002` on IPv4 providers, with health remaining at `127.0.0.1:9001`.
 
-Realtime, [Supavisor](https://github.com/supabase/supavisor) and Logflare retain their native [Erlang](https://www.erlang.org/) distribution for local runtime use only. Distribution sockets and EPMD bind to IPv4 loopback, and each component uses a distinct cookie derived from existing sealed, random per-cluster credentials, not the cookie bundled in the downloadable release. Do not open EPMD (TCP 4369) or Erlang distribution ports between members; these services do not provide an inter-member BEAM cluster. Apply the updated agent-rendered configuration to existing members before relying on this isolation. Never publish process environments or release cookies. The upstream release launchers pass the cookie as a process argument. With default [Linux](https://www.kernel.org/) procfs permissions, any user who can access a process's `/proc` entry can read its arguments; `hidepid=1` or `hidepid=2` restricts access by other users but does not isolate processes running as the same user. On [Nomad](https://developer.hashicorp.com/nomad) and [Dokploy](https://dokploy.com/), members run in private PID namespaces, so sibling members do not see each other's processes, but member processes remain visible in the node host's PID namespace. Karakoram does not enable `hidepid` for the member's `/proc`, and the member agent and component processes run as the same service user. The cookie is therefore readable by any process inside the member; with default Linux procfs permissions on the node host, it is also readable by any host user. On other providers, assume the same exposure to anyone with access to the member's host. Do not run untrusted users or processes inside a Realtime, Supavisor or Logflare member or on its node host, and do not share the member's process or network namespaces. To restrict access through the node host's `/proc`, mount it with `hidepid=2`; this hides member process entries from other unprivileged host users except members of the group exempted with the procfs `gid=` option. The host's root user and processes running as the member's service user keep access, and the member's own `/proc` mount is unchanged.
+[Supavisor](https://github.com/supabase/supavisor) and Logflare retain their native [Erlang](https://www.erlang.org/) distribution for local runtime use only. Their distribution sockets and EPMD bind to IPv4 loopback, and each uses a distinct cookie derived from existing sealed, random per-cluster credentials, not the cookie bundled in the downloadable release. Do not open EPMD (TCP 4369) or Erlang distribution ports between their members; these services do not provide an inter-member BEAM cluster. Apply the updated agent-rendered configuration to existing members before relying on this isolation. Realtime is the exception: its members form a cluster over mutually authenticated TLS on private ports 4370 and 5369 with a random per-cluster Realtime cookie, as described in [Realtime cluster](#realtime-cluster). Never publish process environments or release cookies. The upstream release launchers pass the cookie as a process argument. With default [Linux](https://www.kernel.org/) procfs permissions, any user who can access a process's `/proc` entry can read its arguments; `hidepid=1` or `hidepid=2` restricts access by other users but does not isolate processes running as the same user. On [Nomad](https://developer.hashicorp.com/nomad) and [Dokploy](https://dokploy.com/), members run in private PID namespaces, so sibling members do not see each other's processes, but member processes remain visible in the node host's PID namespace. Karakoram does not enable `hidepid` for the member's `/proc`, and the member agent and component processes run as the same service user. The cookie is therefore readable by any process inside the member; with default Linux procfs permissions on the node host, it is also readable by any host user. On other providers, assume the same exposure to anyone with access to the member's host. Do not run untrusted users or processes inside a Realtime, Supavisor or Logflare member or on its node host, and do not share the member's process or network namespaces. To restrict access through the node host's `/proc`, mount it with `hidepid=2`; this hides member process entries from other unprivileged host users except members of the group exempted with the procfs `gid=` option. The host's root user and processes running as the member's service user keep access, and the member's own `/proc` mount is unchanged.
 
-Realtime's internal RPC listener is bound to loopback and must never be reachable.
+Realtime's distribution key and CA files are readable only by the member's
+service user; the same member and host trust boundary applies to them. The
+Realtime cookie alone does not admit a node: distribution and gen_rpc both also
+require a leaf from the Realtime CA.
 Existing deployments require the updated member agent as well as its rendered
 configuration. A control-plane upgrade or an in-place application restart does
 not replace that member executable. Follow the

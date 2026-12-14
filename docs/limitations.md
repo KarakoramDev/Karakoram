@@ -73,6 +73,7 @@ individually; whole-repository deletion remains possible. See
 - Zerops public route synchronization is project-wide, including other clusters' changes. `Ready`/`isSynced` do not establish external reachability. Check allowed and denied clients independently; retain TLS/authentication as well as allowlists. Other providers have the [exposure limits above](#provider-specific-limitations).
 - Infrastructure administrators remain trusted. On Zerops, **Full access without sudo mode cannot read sensitive environment values**; this does not remove mutation authority. See [Security](security.md) for token authority, public exposure and TLS boundaries; Karakoram is not a sandbox against infrastructure administrators.
 - Credential/leaf rotation is not general CA-source or master-key rotation. Use engine access guides for supported TLS transitions and certificate requirements.
+- **Supabase Realtime clustering** (1–5 instances, from v0.5.1) relies on mutual TLS on private ports 4370/5369; other workloads on the same private network can reach those ports. During a partition Postgres Changes can be duplicated or lost; removing a node drops its clients' channels and presence until they rejoin; per-node rate limits and join budgets multiply with the node count. See [Realtime cluster limits](supabase/operations.md#realtime-cluster-behaviour-and-limits).
 
 ### Certificate and member-credential lifecycle
 

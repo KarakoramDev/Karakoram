@@ -41,8 +41,10 @@ application version; changing the control plane's release lock alone is not a
 deployment intent. Restart is not an artifact-upgrade command.
 
 Use the agent rollout command below to prepare and activate release-locked
-application artifacts without recreating component identities. Realtime's internal RPC
-listener remains bound to loopback and must never be reachable.
+application artifacts without recreating component identities. Realtime's
+cluster listeners (distribution 4370, gen_rpc 5369) accept only mutually
+authenticated TLS peers and must never be published; see
+[Realtime cluster](components.md#realtime-cluster).
 
 Explicitly disabling an existing component can proceed while database readiness
 is failing (including WAL retention caused by that component), but starting
@@ -89,6 +91,20 @@ components are not created by the rollout. A separate Data MCP companion is
 managed by its own maintenance-gated prepared refresh, not this component order.
 Expect a brief interruption for single-instance components. There is no separate
 component-version endpoint and no `spec.version` patch for application versions.
+
+A Realtime member deployed before v0.5.1 keeps its singleton configuration
+across a control-plane upgrade, which therefore does not restart it. When the
+v0.5.1 agent rollout reaches Realtime, its redeploy (which also declares the
+private ports 4370 and 5369) publishes the clustered configuration: new
+distribution flags, the per-cluster Realtime cookie, the Realtime TLS identity
+and gen_rpc TLS. Each Realtime instance restarts once. Until that redeploy,
+the cluster-size readiness check is skipped and the Realtime replica count
+can't be raised above its current value (or one); from then on every instance
+must run the new agent and report the full cluster size. As guidance, don't
+roll the control plane back to v0.5.0 after this redeploy: v0.5.0 would publish
+the singleton configuration again (restarting Realtime) and refuse updates
+that keep more than one Realtime replica. See
+[upgrading to v0.5.1](../upgrade.md#upgrading-to-v051).
 
 Already-current agents are skipped unless `--include-current` is supplied.
 Completed members are journaled across control-plane restarts; cancellation
@@ -449,18 +465,27 @@ synchronous mode, DCS quorum loss and maintenance can interrupt API availability
 even while stateless services are running.
 See the [frozen PostgreSQL primary boundary](../postgres/operations.md#failover-suspension-and-deletion): a suspended postmaster with healthy Patroni does not trigger automatic failover.
 
-Realtime supports one application replica, independently of the database's
-single/HA topology. Create/update admission rejects any enabled count above one
-with `realtime replicas must be 0..1`; engine driver catalogs advertise the same bound.
-All presets select zero or one. The CLI submits optional-component file bodies
-to that same server admission path rather than maintaining separate replica rules.
-Realtime always renders an explicit empty `CLUSTER_STRATEGIES`, removing the
-pinned default `POSTGRES` discovery topology. Its linked [Postgrex](https://github.com/elixir-ecto/postgrex) notifications
-process could exhaust supervision on database loss and exit Realtime even though
-a singleton has no peers to discover. Ordinary database pools and logical
-replication still reconnect through the forwarder; the member supervisor still
-restarts any actual application exit. This removes an unnecessary failure path,
-not all possible upstream exits.
+The optional `pgsodium` extension is available for plain cryptographic functions
+only. Karakoram does not manage a pgsodium server root key and never adds
+`pgsodium` to `shared_preload_libraries`; root-key-dependent key management and
+transparent column encryption are not enabled.
+
+### Realtime cluster behaviour and limits
+
+Realtime accepts 1–5 enabled replicas, like the other optional components,
+subject to the provider's horizontal-scaling capability; presets and defaults
+select one. Every enabled instance joins one Erlang cluster over mutually
+authenticated TLS; transport, discovery and readiness are described in
+[Realtime cluster](components.md#realtime-cluster). Replica counts above one
+stored by earlier releases become a real cluster once every instance runs the
+v0.5.1 agent; no manual correction is needed.
+
+Scale-out joins new nodes through discovery without restarting existing
+members. Scale-in (and replacement) stops an instance: channels on that node
+close, clients receive a channel error and must resubscribe through the gateway
+to a surviving node, and presence entries of that node's clients disappear
+until those clients rejoin and track again. Plan scale-in like any other
+count reduction, inside a maintenance window.
 
 A Realtime restart or replacement closes client channels; clients receive a channel
 error and must resubscribe. Client SDKs may attempt to reconnect automatically,
@@ -477,40 +502,39 @@ During a Realtime outage the cluster reports `ComponentsReady=False`
 with the component's current observation error and returns to Ready once the
 replacement is serving and all other readiness conditions hold.
 
-**Previously stored multi-replica Realtime specs remain unsupported independent
-nodes, not a distributed Realtime cluster.** The native release defaults every
-member to `realtime@127.0.0.1`; the old PostgreSQL discovery ignored notifications
-with its own node name, so replicas could not discover one another as distinct
-nodes. PostgreSQL was discovery, not broadcast/presence transport. These replicas
-do not share cross-replica broadcast/presence fan-out or cluster coordination.
-The runtime declares only HTTP/agent ports and has no cluster-specific
-distribution cookie. Upgrading removes the redundant discovery connection from
-those old members too; it does not establish inter-node transport.
+Further limits of the multi-node cluster, inherited from upstream
+([architecture](https://github.com/supabase/realtime/blob/v2.153.3/ARCHITECTURE.md)):
 
-Admission is not retroactively run inside reconciliation: an already-stored
-count above one does not wedge database/component reconciliation, nor does an
-upgrade silently downscale the user's intent. To correct it, submit an explicit
-update setting `spec.components.extra.realtime.replicas` to `1` (or `0` to disable).
-An otherwise unrelated spec update that leaves the old count above one is
-rejected; include the singleton correction in that same update. Until corrected,
-the persisted count continues to reconcile as independent nodes and must not be
-treated as Realtime HA. This compatibility of stored intent is not admission of
-new multi-replica deployments.
+- **Partitions.** During a network partition between Realtime nodes, each side
+  may start its own per-tenant Postgres Changes poller on the tenant's single
+  replication slot. The pollers contend for the slot until the partition heals
+  and upstream resolves the duplicate processes, so Postgres Changes can be
+  duplicated or lost in that period. Status reports the partition as a cluster
+  size below the live instance count (`ComponentsReady=False`).
+- **Presence** of clients connected to a lost or removed node disappears and is
+  rebuilt only when those clients rejoin.
+- **Rate limits and join budgets** are enforced per node, so the effective
+  per-tenant limits grow with the number of nodes. Concurrent-user limits are
+  eventually consistent across nodes.
+- **Stopped nodes** close their channels; SDKs must resubscribe (above).
+- **Release `rpc`/`remote` commands** inside a member are not supported: they
+  inherit the member's fixed distribution port and address and cannot start
+  next to the running node.
 
-The pinned runtime also supports `CLUSTER_STRATEGIES=DNS` (`DNS_NODES` service
-hostname, `APP_NAME` node basename, five-second polling) and `EPMD` (explicit
-`CLUSTER_EPMD_HOSTS`). DNS could remove clustering's database dependency when the
-platform returns all instance IPs, but changing those two variables alone is not
-equivalent clustering. It additionally requires unique routable `<APP_NAME>@<IP>`
-identities (`POD_IP` is honored by this pinned release), compatible private address
-families, a sealed per-cluster cookie, declared/reachable EPMD and fixed [Erlang](https://www.erlang.org/)
-distribution ports, gen_rpc connectivity, and multi-node broadcast/presence tests.
-Those networking changes are not part of the singleton failover correction.
+Migrations and seeding are safe with several nodes starting concurrently:
+Ecto's migration lock serializes metadata migrations, and the tenant seed runs
+under a PostgreSQL advisory lock and re-seeds only when its inputs change. The
+janitor runs on every node.
 
-The optional `pgsodium` extension is available for plain cryptographic functions
-only. Karakoram does not manage a pgsodium server root key and never adds
-`pgsodium` to `shared_preload_libraries`; root-key-dependent key management and
-transparent column encryption are not enabled.
+Realtime always renders an explicit empty `CLUSTER_STRATEGIES`: libcluster
+discovery is not used. The pinned default `POSTGRES` strategy would use the
+cookie as its `LISTEN` channel and keep a linked [Postgrex](https://github.com/elixir-ecto/postgrex) notification process
+that could exhaust supervision on database loss and exit Realtime. Karakoram's
+own discovery and keeper connect peers instead; see
+[components](components.md#realtime-cluster) for why the DNS and EPMD strategies
+were not used either. Ordinary database pools and logical replication still
+reconnect through the forwarder; the member supervisor still restarts any actual
+application exit.
 
 ### Extension bundle upgrades
 
