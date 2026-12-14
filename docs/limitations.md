@@ -484,9 +484,18 @@ still apply to v0.4.9.
   `karactl clusters reconcile CLUSTER` clears this formation block.
   **Fixed in v0.5.0:** formation no longer fences proxies that were imported
   but never deployed; proxies whose deployment is in flight or that were
-  deployed before still have to acknowledge the fence. This prevents new
-  stalls only: a cluster that already stalled before the upgrade stays stalled,
+  deployed before still have to acknowledge the fence. With a v0.5.0 control
+  plane, a cluster that already stalled before the upgrade stays stalled,
   because the formation block is persisted; delete and recreate it as before.
+  **Fixed in v0.5.1:** such a persisted block is retried once. The v0.5.1
+  control plane records a `GTIDMappingCertificationRetried` event, certifies
+  the members' GTID mapping again with every check (client SQL is fenced
+  meanwhile), then deploys the proxy and the cluster becomes Ready. The retry
+  runs only when the block recorded no GTID probe, mapping evidence or state
+  transfer, every data member is joined and a proxy is still undeployed. A
+  block that recorded GTID evidence, or one recorded again after the
+  retry, stays in place: preserve member GTIDs, then delete and recreate the
+  cluster.
 
 <a id="mysql-proxy-convergence-blocks-operations"></a>
 

@@ -253,9 +253,15 @@ stayed Degraded without a proxy/client endpoint. `retry-deployments` only
 re-arms exhausted platform deployments, and forced `reconcile` reruns the same
 persisted formation block; neither repairs this dependency cycle. With an older
 control plane, delete and recreate only the new, empty cluster, never an
-existing cluster with valuable data. The fix prevents new stalls only: a
-cluster that already stalled before the upgrade stays stalled, because the
-formation block is persisted; delete and recreate it as before.
+existing cluster with valuable data. With a v0.5.0 control plane, a cluster
+that already stalled before the upgrade stays stalled, because the formation
+block is persisted. From v0.5.1, that block is retried once (event
+`GTIDMappingCertificationRetried`) when it recorded no GTID probe, mapping
+evidence or state transfer, every data member is joined and a proxy is still
+undeployed; certification then runs again with every check, without the
+original empty-member admission, and the proxy is deployed once it passes. A
+block with GTID evidence, or one recorded again after the retry, stays in
+place.
 See [the known issue](../limitations.md#pxc-formation-waits-for-undeployed-proxy).
 
 Successful certification retires the empty-member erase permission before client

@@ -36,6 +36,13 @@ type pxcFormationCertification struct {
 	CompletingReplacement string                        `json:"completingReplacement,omitempty"`
 	CompletedReplacement  string                        `json:"completedReplacement,omitempty"`
 	HistoryDiagnostic     bool                          `json:"historyDiagnostic,omitempty"`
+	// Set when a controller that excludes never-deployed proxies from the
+	// client fence records a block. Blocks without it may be the pre-v0.5.0
+	// undeployed-proxy stall, which is retried once on upgrade. A v0.5.0
+	// controller does not know the field and drops it when it rewrites the
+	// record, so a later re-upgrade may retry such a block once more; that is
+	// safe because the retry never carries SST authority.
+	DeployedProxyFence bool `json:"deployedProxyFence,omitempty"`
 	// Retain evidence from obsolete post-admission certification without
 	// retaining its lifecycle authority or client holds.
 	RetiredCertification *pxcRestoreCertification `json:"retiredCertification,omitempty"`
@@ -126,12 +133,13 @@ func (o pxcMappingOwner) block(ctx context.Context, rc *engine.Context, s *state
 	if o.Formation == nil {
 		return blockRestoreGTID(ctx, rc, s, o.Operation, cp, reason)
 	}
+	o.Formation.DeployedProxyFence = true
 	if o.Formation.HistoryDiagnostic {
 		o.Formation.Blocked = "PXC joining-member history certification blocked: " + reason + "; the final-membership probe agrees on SID mapping, but the joining member remains unrouted; preserve its unique history and use explicit full acknowledgement, trusted-source restore or deletion; acknowledgement is not data repair"
 	} else if o.Formation.JoinOnly {
 		o.Formation.Blocked = "PXC joining-member GTID mapping certification blocked: " + reason + "; scale back to the admitted member count or cancel the pending replacement; existing data is preserved; otherwise restore from a trusted source; a restart or full-backup acknowledgement does not repair SID mapping"
 	} else {
-		o.Formation.Blocked = "PXC formation GTID mapping certification blocked: " + reason + "; preserve member GTIDs and delete/re-create; a restart or full-backup acknowledgement does not repair SID mapping"
+		o.Formation.Blocked = pxcFormationBlockedMessage(reason)
 	}
 	cp.Step = "certify-cleanup"
 	cp.GTIDCertification.Phase = "cleanup"
@@ -441,6 +449,9 @@ func reconcilePXCFormationCertification(ctx context.Context, rc *engine.Context,
 		if pxcFormationHistoryDiagnostic(s, c) {
 			return false, nil
 		}
+		if pxcUndeployedProxyStall(s, c) {
+			return true, retryPXCUndeployedProxyStall(ctx, rc, s, c)
+		}
 		return true, engine.Invalid("%s", c.Blocked)
 	}
 	// Native admission receipts must be observed before the stall decision.
@@ -449,7 +460,7 @@ func reconcilePXCFormationCertification(ctx context.Context, rc *engine.Context,
 		checkpointGaleraFormation(ctx, rc, s)
 	}
 	if pxcFormationAdmissionExpired(rc, s, c) {
-		return true, owner.block(freshMySQLReads(ctx), rc, s, cp, "PXC join admission made no native Synced/certification progress within five minutes; recover the stalled joiner before retrying")
+		return true, owner.block(freshMySQLReads(ctx), rc, s, cp, pxcFormationStallReason)
 	}
 	if err := owner.persist(rc, s, cp); err != nil {
 		return true, err
@@ -524,6 +535,76 @@ func pxcFormationMappingPending(s *state) bool {
 }
 
 const pxcFormationAdmissionTimeout = 5 * time.Minute
+
+const pxcFormationStallReason = "PXC join admission made no native Synced/certification progress within five minutes; recover the stalled joiner before retrying"
+
+// The text is persisted; earlier controllers recorded the same message.
+func pxcFormationBlockedMessage(reason string) string {
+	return "PXC formation GTID mapping certification blocked: " + reason + "; preserve member GTIDs and delete/re-create; a restart or full-backup acknowledgement does not repair SID mapping"
+}
+
+// Controllers before v0.5.0 also fenced proxies that were imported but never
+// deployed. Their reload could never succeed, so birth certification stalled
+// before its first probe and the watchdog blocked it. Recognize only that
+// record: a birth-certification stall with no probe, observation, mapping
+// evidence or SST remedy, its cleanup complete, every data member joined, no
+// GTID history incident, and an imported proxy that the current fence skips.
+// Any block that holds GTID evidence, or that a current controller recorded,
+// stays blocked. Wait for in-flight rolling, re-formation and TLS work so the
+// single retry is not spent while it could stall for an unrelated reason.
+func pxcUndeployedProxyStall(s *state, c *pxcFormationCertification) bool {
+	proof := c.Checkpoint.GTIDCertification
+	if c.Owner == "" || c.Legacy || c.JoinOnly || c.HistoryDiagnostic || c.DeployedProxyFence ||
+		c.Blocked != pxcFormationBlockedMessage(pxcFormationStallReason) ||
+		c.ProgressPhase != "negotiated" && c.ProgressPhase != "fence" ||
+		proof == nil || proof.Certified || proof.Legacy || proof.Round != 0 || proof.Probe != nil ||
+		len(proof.Before) != 0 || len(proof.Evidence) != 0 || proof.Target != "" ||
+		!pxcFormationCleanupComplete(s, c) || s.RestoreGTIDFence != "" ||
+		s.Formation.State != "formed" || s.Replacement != nil || s.Rolling != nil || s.Formation.Reformation != nil ||
+		s.TLSRotation != nil || s.GaleraTLS != nil ||
+		activeGTIDIncident(s) != nil || pxcUnrepairedMixedMapping(s) {
+		return false
+	}
+	for _, attempts := range proof.Attempts {
+		if attempts != 0 {
+			return false
+		}
+	}
+	for _, m := range s.data() {
+		if !m.Initialized || m.Stage != "joined" || m.Removing || m.Offline || m.GaleraHistoryBlocked {
+			return false
+		}
+	}
+	for _, m := range s.Members {
+		if m.Role == "proxy" && m.ServiceID != "" && !m.Removing && !pxcProxyFenceParticipant(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// The retry is a fresh birth certification of the joined members. It carries
+// no empty-member admission: the members may hold data written since the
+// stall, so a mapping disagreement blocks instead of authorizing an SST.
+func retryPXCUndeployedProxyStall(ctx context.Context, rc *engine.Context, s *state, c *pxcFormationCertification) error {
+	sequence := c.Sequence + 1
+	s.Formation.GTIDCertification = &pxcFormationCertification{
+		Owner: fmt.Sprintf("formation-gtid/%s/%d/%d", s.UID, s.Formation.FormationEpoch, sequence), Sequence: sequence, Epoch: s.Formation.FormationEpoch, Group: s.Formation.GroupName,
+		Checkpoint: backupCheckpoint{Step: "certify"},
+	}
+	if err := save(rc.Cluster, s); err != nil {
+		return err
+	}
+	if rc.Events == nil {
+		return nil
+	}
+	// The retry is already durable; a lost audit event must not fail Sync.
+	if err := rc.Events.Record(ctx, domain.Event{Namespace: rc.Cluster.Namespace, Cluster: rc.Cluster.Name, Type: "Normal", Reason: "GTIDMappingCertificationRetried",
+		Message: "Retrying PXC formation GTID mapping certification that an earlier release blocked while waiting for a proxy that was never deployed", CreatedAt: now(rc)}); err != nil && rc.Logger != nil {
+		rc.Logger.Warn("recording PXC formation certification retry event failed", "cluster", rc.Cluster.Name, "error", err)
+	}
+	return nil
+}
 
 func pxcFormationAdmissionExpired(rc *engine.Context, s *state, c *pxcFormationCertification) bool {
 	if c.StartedAt.IsZero() {
