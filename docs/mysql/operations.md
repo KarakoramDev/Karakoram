@@ -253,7 +253,9 @@ stayed Degraded without a proxy/client endpoint. `retry-deployments` only
 re-arms exhausted platform deployments, and forced `reconcile` reruns the same
 persisted formation block; neither repairs this dependency cycle. With an older
 control plane, delete and recreate only the new, empty cluster, never an
-existing cluster with valuable data.
+existing cluster with valuable data. The fix prevents new stalls only: a
+cluster that already stalled before the upgrade stays stalled, because the
+formation block is persisted; delete and recreate it as before.
 See [the known issue](../limitations.md#pxc-formation-waits-for-undeployed-proxy).
 
 Successful certification retires the empty-member erase permission before client

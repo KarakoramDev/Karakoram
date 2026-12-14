@@ -115,6 +115,37 @@ still apply to v0.5.0. Encryption-specific limits are listed under
   into a new cluster and verify it before deleting the old one. Do not force
   bootstrap or edit Galera state.
 
+<a id="postgres-ha-zerops-runtime-and-volume-loss"></a>
+
+- **On Zerops, a PostgreSQL HA member that lost both its service and its
+  volume can't be replaced.** Karakoram imports the member's service again but
+  never deploys it. Replacement first stops the lost member's service, and
+  Zerops refuses to stop a service that was never deployed: every attempt
+  fails with `zerops HTTP 400 serviceStackIsReadyToDeploy`, the automatic
+  volume recovery fails after its retries, and
+  `karactl clusters replace-member` stays `Running`. The new member is never
+  created and the lost member's etcd voter is not removed. Do not delete the
+  re-imported member service on Zerops by hand: `MemberRuntimeAbsent` does not
+  appear, every reconcile then fails with `zerops: service MEMBER not found`,
+  and the lost member's etcd voter is removed but its successor is never
+  deployed. Recover by restoring the latest backup into a new cluster (or a
+  logical dump with `pg_dump` through the cluster endpoint), verify the data,
+  then delete the old cluster; deletion works while the replacement is stuck
+  and fails the stuck operation. This will be fixed in a later release. See
+  also the [earlier issue](#postgres-ha-lost-volume-replacement).
+
+<a id="pxc-replace-member-wait-exit"></a>
+
+- **`karactl clusters replace-member --wait` can fail after a successful PXC
+  replacement.** `--wait` keeps waiting while the new member certifies its
+  replicated GTID mapping (`GTIDMappingCertificationInProgress`), but in the
+  few seconds between certification finishing and the cluster becoming
+  `Ready` it can still exit with status 1 although the replacement succeeded.
+  Before treating it as a failure, check the operation with
+  `karactl -n NS operations get ID` and the cluster with
+  `karactl -n NS clusters get CLUSTER`; the cluster reports `Ready` shortly
+  after. A fix is planned for a later release.
+
 <a id="mysql-full-outage-with-lost-member"></a>
 
 - **A full PXC or Group Replication outage while a lost member awaits
@@ -332,10 +363,12 @@ still apply to v0.4.9.
   The remaining members keep serving, but a second member failure makes the
   cluster read-only. Take a logical dump (`pg_dump`) through the cluster
   endpoint, restore it into a new cluster and verify it, then delete the old
-  cluster. **Fixed in v0.5.0:** replacement first confirms the loss again,
-  fences the lost member and removes it from etcd while the remaining members
-  keep a quorum, and only then adds the new member; automatic and explicit
-  replacement complete.
+  cluster. **Partly fixed in v0.5.0:** replacement first confirms the loss
+  again, fences the lost member and removes it from etcd while the remaining
+  members keep a quorum, and only then adds the new member; automatic and
+  explicit replacement no longer retry `etcd-member: HTTP 409`. Not fixed on
+  Zerops when the member lost its service together with its volume: see
+  [known issues in v0.5.0](#postgres-ha-zerops-runtime-and-volume-loss).
 
 <a id="postgres-ha-bootstrap-configuration-race"></a>
 
@@ -394,11 +427,16 @@ still apply to v0.4.9.
   take a logical dump through the cluster endpoint (for example
   `mysqldump --single-transaction` or `pg_dump`), restore it into a new cluster
   and verify it, then delete the old cluster (deleting still works).
-  **Fixed in v0.5.0:** once the member's recorded Zerops service is confirmed
+  **Fixed in v0.5.0 for MySQL Group Replication and PXC, partly for
+  PostgreSQL HA:** once the member's recorded Zerops service is confirmed
   deleted, status reports `MemberRuntimeAbsent` naming the member instead of
   failing every reconcile, and `karactl clusters replace-member` can proceed
   under the usual survivor and quorum checks. Platform authentication and
-  transient API errors still fail observation.
+  transient API errors still fail observation. Not fixed for a PostgreSQL HA
+  member whose service is deleted while its replacement after the loss of its
+  service and volume is in flight: `MemberRuntimeAbsent` does not appear and
+  every reconcile still fails with `zerops: service MEMBER not found`; see
+  [known issues in v0.5.0](#postgres-ha-zerops-runtime-and-volume-loss).
 
 <a id="pxc-inconsistent-member-blocks-operations"></a>
 
@@ -431,7 +469,9 @@ still apply to v0.4.9.
   `karactl clusters reconcile CLUSTER` clears this formation block.
   **Fixed in v0.5.0:** formation no longer fences proxies that were imported
   but never deployed; proxies whose deployment is in flight or that were
-  deployed before still have to acknowledge the fence.
+  deployed before still have to acknowledge the fence. This prevents new
+  stalls only: a cluster that already stalled before the upgrade stays stalled,
+  because the formation block is persisted; delete and recreate it as before.
 
 <a id="mysql-proxy-convergence-blocks-operations"></a>
 

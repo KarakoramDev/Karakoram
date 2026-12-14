@@ -457,15 +457,21 @@ minutes.
 
 HA requires at least one proxy; only single permits zero. Multiple stateless proxy replicas require provider horizontal scaling. Resource changes use replica-first ordering. Persistent disks only grow, and growth needs provider `diskGrowth`; requested size is not a quota on providers without quota enforcement.
 
-**Lost HA member volume (fixed in v0.5.0):** replacement of a member whose
-initialized volume was confirmed lost starts by evicting it. The loss is
+**Lost HA member volume (partly fixed in v0.5.0):** replacement of a member
+whose initialized volume was confirmed lost starts by evicting it. The loss is
 re-confirmed against the recorded volume identity, the lost runtime is fenced,
 and its etcd voter is removed only when its agent no longer reports PostgreSQL
 or etcd and the remaining voters, each with a verified linearizable read, keep
 a quorum. Only then is the new member admitted as an etcd learner. A
 replacement left waiting by an older control plane moves back to eviction after
 the upgrade. Agents report etcd membership failures with their cause instead of
-a bare HTTP 409.
+a bare HTTP 409. Not fixed on Zerops when the member lost its service together
+with its volume: the re-imported service is never deployed and Zerops refuses
+to stop it, so replacement attempts fail with
+`zerops HTTP 400 serviceStackIsReadyToDeploy` and `replace-member` stays
+`Running`. Do not delete the re-imported service by hand; restore the latest
+backup into a new cluster; see
+[known issues in v0.5.0](../limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 
 With a v0.4.11 or older control plane (since v0.2.0), both automatic and
 explicit replacement kept retrying `POST /v1/postgres/etcd-member: HTTP 409`:
@@ -539,6 +545,10 @@ a missing runtime as stopped; a live recorded identity cannot authorize etcd
 removal or predecessor retirement. A queued `replace-member` remains claimable
 once existing maintenance settles; survivor and etcd quorum checks still apply.
 Authentication, identity mismatches and transient API failures remain errors.
+On Zerops, a member whose service is deleted while its replacement after the
+loss of its service and volume is in flight is not yet reported
+`MemberRuntimeAbsent`; see
+[known issues in v0.5.0](../limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 
 Terminal replacement failure transfers its existing journal to ordinary
 reconciliation instead of releasing an abandoned operation owner. Before any

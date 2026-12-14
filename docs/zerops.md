@@ -50,8 +50,8 @@ v0.4.11 did not verify this protection live on Zerops: the end-to-end
 replacement test of a lost Group Replication member could not run, because in
 v0.4.11 replacement was blocked once the member's service was deleted (see
 [known issues](limitations.md#zerops-deleted-member-service); fixed in
-v0.5.0). Protection is covered by automated tests and the runtime observations
-above only.
+v0.5.0 for MySQL Group Replication and PXC). Protection is covered by
+automated tests and the runtime observations above only.
 
 ## How it maps
 
@@ -230,7 +230,8 @@ CPU-mode rate limits surface `PlatformCooldown` with a persisted retry deadline;
 - **Platform not-found answers:** Karakoram reads the Zerops error code, not the HTTP status, so older (HTTP 400) and current (HTTP 404) answers for a missing entity behave the same. Only a missing service or app version counts as absence, and a missing Process as expiry; another entity's not-found code is a rejection. An HTTP 404 without a known Zerops error code, such as a gateway or unknown-route answer, is handled like a temporary platform outage: reconciliation retries it, a write answered this way has an unknown outcome and is not replayed blindly, and it is never evidence that a service was deleted.
 - **No arbitrary container exec:** node work uses the bounded authenticated agent, not a remote shell API.
 
-**Deleted member services (fixed in v0.5.0):** when a member's Zerops service
+**Deleted member services (fixed in v0.5.0 for MySQL Group Replication and
+PXC, partly for PostgreSQL HA):** when a member's Zerops service
 no longer exists, Karakoram confirms the deletion through the member's recorded
 service ID and reports `MemberRuntimeAbsent` naming the member, instead of
 failing reconciliation; a queued `karactl clusters replace-member` can then
@@ -240,7 +241,11 @@ services by hand. With a v0.4.11 or older control plane, a missing member
 service blocked PostgreSQL HA reconciliation (since v0.2.0) and MySQL Group
 Replication/PXC reconciliation (since v0.4.0) with
 `zerops: service MEMBER not found`, and queued replacements stayed `Pending`;
-see [the known issue](limitations.md#zerops-deleted-member-service).
+see [the known issue](limitations.md#zerops-deleted-member-service). A
+PostgreSQL HA member that lost both its service and its volume still can't be
+replaced on Zerops, and deleting its re-imported service leaves every reconcile
+failing with `zerops: service MEMBER not found`; see
+[known issues in v0.5.0](limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 
 See [Limitations](limitations.md) for shared control-plane, security, networking and engine constraints, and [Operations and troubleshooting](operations.md) for recovery procedures.
 

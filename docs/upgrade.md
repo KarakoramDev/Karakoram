@@ -89,12 +89,17 @@ take effect only on members running v0.5.0 agents. Use the v0.5.0 `karactl`.
   longer restarted; `replace-member` replaces a single evicted member. Two or
   more evicted members are refused before allocation.
 - **PXC formation with an undeployed proxy** (control plane;
-  [known issue](limitations.md#pxc-formation-waits-for-undeployed-proxy)).
+  [known issue](limitations.md#pxc-formation-waits-for-undeployed-proxy)):
+  prevents new stalls only. A cluster that already stalled before the upgrade
+  stays stalled; delete and recreate it as before.
 - **Deleted member runtimes** (control plane;
   [known issue](limitations.md#zerops-deleted-member-service)): an
   identity-confirmed missing runtime of a MySQL Group Replication, PXC or
   PostgreSQL HA member is reported as `MemberRuntimeAbsent` instead of failing
-  every reconcile, and `replace-member` can be claimed.
+  every reconcile, and `replace-member` can be claimed. Not for a PostgreSQL HA
+  member on Zerops whose service is deleted while its replacement after the
+  loss of its service and volume is in flight; see
+  [known issues in v0.5.0](limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 - **MySQL member whose service and volume were both lost** (control plane;
   [known issue](limitations.md#mysql-service-and-volume-loss)): replacement
   deletes the re-imported runtime by its recorded identity before it proceeds.
@@ -111,7 +116,9 @@ take effect only on members running v0.5.0 agents. Use the v0.5.0 `karactl`.
   [known issue](limitations.md#postgres-ha-lost-volume-replacement)):
   replacement removes the lost member's etcd voter before adding the new
   member. Agents report etcd membership failures with their cause instead of a
-  bare HTTP 409.
+  bare HTTP 409. On Zerops, a member that lost its service together with its
+  volume still can't be replaced; see
+  [known issues in v0.5.0](limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 - **PostgreSQL HA first initialization** (agents;
   [known issue](limitations.md#postgres-ha-bootstrap-configuration-race)).
 - **PostgreSQL HA etcd membership changes** (control plane and agents; a
@@ -124,7 +131,9 @@ take effect only on members running v0.5.0 agents. Use the v0.5.0 `karactl`.
 - **`--wait` after PXC replacement** (CLI): `karactl … --wait` keeps waiting
   while a Degraded PXC cluster reports `GTIDMappingCertificationInProgress`,
   and fails on `GTIDMappingCertificationBlocked` or any other Degraded state;
-  see [CLI](cli.md).
+  see [CLI](cli.md). It can still exit 1 in the seconds between certification
+  finishing and the cluster becoming `Ready`; see
+  [known issues in v0.5.0](limitations.md#pxc-replace-member-wait-exit).
 
 Encrypted clusters are new in v0.5.0. In manual mode their `KMSReachable`
 condition is `Unknown` with reason `ManualUnlockPending` while members wait for
@@ -151,6 +160,17 @@ still apply to v0.5.0. New or re-scoped in v0.5.0 (details and workarounds in
 - A PXC member interrupted during a full state transfer still can't rejoin;
   replace it. On encrypted clusters the leftover directory can also hold the
   member's key-broker bearer, useless after its unlock session ends.
+- On Zerops, a PostgreSQL HA member that lost both its service and its volume
+  can't be replaced: Zerops refuses to stop the re-imported, never-deployed
+  service, so replacement fails with
+  `zerops HTTP 400 serviceStackIsReadyToDeploy` and `replace-member` stays
+  `Running`. Don't delete the re-imported service by hand (every reconcile
+  then fails with `zerops: service MEMBER not found`). Restore the latest
+  backup (or a `pg_dump`) into a new cluster, verify it, then delete the old
+  cluster; deletion still works.
+- `karactl clusters replace-member --wait` can exit 1 right after a successful
+  PXC replacement, before the cluster reports `Ready`; check
+  `karactl -n NS clusters get CLUSTER` before treating it as a failure.
 
 ### Encrypted engine upgrades and backup deletion
 
