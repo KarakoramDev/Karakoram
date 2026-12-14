@@ -98,6 +98,13 @@ individually; whole-repository deletion remains possible. See
 - Result/rate/concurrency bounds are not query-cost guarantees. Stored data can inject prompts; confirmations do not provide rollback. RabbitMQ peeking consumes/requeues and therefore needs write access. Elasticsearch hidden/system/dot indices and streams backed by them are refused.
 - PostgreSQL's companion connects to the first scoped database (default `postgres`); existing PUBLIC grants are not revoked and can weaken scope isolation. See [scope and identity caveats](data-mcp.md#managed-identities-and-rotation).
 
+## Known issues in v0.5.1
+
+The [known issues in v0.5.0](#known-issues-in-v050) that are not marked fixed
+still apply to v0.5.1. Supabase Realtime cluster limits are listed under
+[access and networking](#access-and-networking) and in
+[Realtime cluster limits](supabase/operations.md#realtime-cluster-behaviour-and-limits).
+
 ## Known issues in v0.5.0
 
 The [known issues in v0.4.11](#known-issues-in-v0411) that are not marked fixed

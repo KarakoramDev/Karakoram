@@ -64,6 +64,39 @@ Karakoram keeps these defaults; check clients that broadcast at higher
 sustained rates. The new artifact is activated by the same Realtime redeploy
 of `clusters upgrade-agents` described above, so it adds no extra restart.
 
+### Fixed in v0.5.1
+
+v0.5.1 adds no store migration. These fixes take effect with the control
+plane, except the `--wait` fix, which needs the v0.5.1 `karactl`:
+
+- On Zerops, a PostgreSQL HA member that lost both its service and its volume
+  is replaced: replacement deletes the re-imported, never-deployed service by
+  its recorded service ID once the volume loss is confirmed again and the
+  member's agent can't be reached
+  ([known issue](limitations.md#postgres-ha-zerops-runtime-and-volume-loss)).
+  A replacement still running when you upgrade resumes; if it already failed,
+  run `karactl -n NS clusters replace-member CLUSTER MEMBER --wait` again.
+  Don't roll the control plane back to v0.5.0 while such a replacement is in
+  progress.
+- `karactl clusters replace-member --wait` no longer exits 1 in the seconds
+  between a PXC member's GTID mapping certification finishing and the cluster
+  becoming `Ready`
+  ([known issue](limitations.md#pxc-replace-member-wait-exit)).
+- A PXC cluster with ProxySQL that stalled during formation before v0.5.0
+  (`GTIDMappingCertificationBlocked`, "made no native Synced/certification
+  progress within five minutes", no proxy deployed) retries its GTID mapping
+  certification once and then deploys its proxy
+  ([known issue](limitations.md#pxc-formation-waits-for-undeployed-proxy)).
+  Client SQL is fenced during the retry; a block with GTID evidence stays.
+- During automatic recovery from a whole-cluster PXC or Group Replication
+  outage, the cluster reports `Degraded` instead of `Creating`, so events read
+  `Ready → Degraded` and `DataMembersReachable` stays visible.
+
+### Known issues in v0.5.1
+
+The [known issues in v0.5.0](#known-issues-in-v050) that are not marked fixed
+still apply to v0.5.1; see [limitations](limitations.md#known-issues-in-v051).
+
 ## Upgrading to v0.5.0
 
 When upgrading from v0.4.10 or earlier, also follow
@@ -151,7 +184,8 @@ take effect only on members running v0.5.0 agents. Use the v0.5.0 `karactl`.
 - **PXC formation with an undeployed proxy** (control plane;
   [known issue](limitations.md#pxc-formation-waits-for-undeployed-proxy)):
   prevents new stalls only. A cluster that already stalled before the upgrade
-  stays stalled; delete and recreate it as before.
+  stays stalled; delete and recreate it as before (**retried once from
+  v0.5.1**).
 - **Deleted member runtimes** (control plane;
   [known issue](limitations.md#zerops-deleted-member-service)): an
   identity-confirmed missing runtime of a MySQL Group Replication, PXC or
@@ -177,7 +211,7 @@ take effect only on members running v0.5.0 agents. Use the v0.5.0 `karactl`.
   replacement removes the lost member's etcd voter before adding the new
   member. Agents report etcd membership failures with their cause instead of a
   bare HTTP 409. On Zerops, a member that lost its service together with its
-  volume still can't be replaced; see
+  volume still can't be replaced (**fixed in v0.5.1**); see
   [known issues in v0.5.0](limitations.md#postgres-ha-zerops-runtime-and-volume-loss).
 - **PostgreSQL HA first initialization** (agents;
   [known issue](limitations.md#postgres-ha-bootstrap-configuration-race)).
@@ -191,8 +225,8 @@ take effect only on members running v0.5.0 agents. Use the v0.5.0 `karactl`.
 - **`--wait` after PXC replacement** (CLI): `karactl … --wait` keeps waiting
   while a Degraded PXC cluster reports `GTIDMappingCertificationInProgress`,
   and fails on `GTIDMappingCertificationBlocked` or any other Degraded state;
-  see [CLI](cli.md). It can still exit 1 in the seconds between certification
-  finishing and the cluster becoming `Ready`; see
+  see [CLI](cli.md). Until v0.5.1 it can still exit 1 in the seconds between
+  certification finishing and the cluster becoming `Ready`; see
   [known issues in v0.5.0](limitations.md#pxc-replace-member-wait-exit).
 
 Encrypted clusters are new in v0.5.0. In manual mode their `KMSReachable`
@@ -220,17 +254,17 @@ still apply to v0.5.0. New or re-scoped in v0.5.0 (details and workarounds in
 - A PXC member interrupted during a full state transfer still can't rejoin;
   replace it. On encrypted clusters the leftover directory can also hold the
   member's key-broker bearer, useless after its unlock session ends.
-- On Zerops, a PostgreSQL HA member that lost both its service and its volume
-  can't be replaced: Zerops refuses to stop the re-imported, never-deployed
-  service, so replacement fails with
+- (**Fixed in v0.5.1.**) On Zerops, a PostgreSQL HA member that lost both its
+  service and its volume can't be replaced: Zerops refuses to stop the
+  re-imported, never-deployed service, so replacement fails with
   `zerops HTTP 400 serviceStackIsReadyToDeploy` and `replace-member` stays
   `Running`. Don't delete the re-imported service by hand (every reconcile
   then fails with `zerops: service MEMBER not found`). Restore the latest
   backup (or a `pg_dump`) into a new cluster, verify it, then delete the old
   cluster; deletion still works.
-- `karactl clusters replace-member --wait` can exit 1 right after a successful
-  PXC replacement, before the cluster reports `Ready`; check
-  `karactl -n NS clusters get CLUSTER` before treating it as a failure.
+- (**Fixed in v0.5.1.**) `karactl clusters replace-member --wait` can exit 1
+  right after a successful PXC replacement, before the cluster reports `Ready`;
+  check `karactl -n NS clusters get CLUSTER` before treating it as a failure.
 
 ### Encrypted engine upgrades and backup deletion
 
