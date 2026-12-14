@@ -15,10 +15,10 @@ WORKDIR /download
 RUN set -eu; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in amd64|arm64) ;; *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; esac; \
-    base=https://github.com/KarakoramDev/Karakoram/releases/download/v0.4.11; \
+    base=https://github.com/KarakoramDev/Karakoram/releases/download/v0.5.0; \
     curl -fsSLO "$base/checksums.txt"; \
-    echo '71ff363fbeb24a269b1e0f060ca40e699544c2541b5556dcca9c5279b83e4280  checksums.txt' | sha256sum -c -; \
-    server="karakoram-v0.4.11-linux-$arch.tar.gz"; cli="karactl-linux-$arch"; \
+    echo '2b886b2fd5fd74311096c72f4260ab54b69d0b4874ba6bb334669c2d394800c1  checksums.txt' | sha256sum -c -; \
+    server="karakoram-v0.5.0-linux-$arch.tar.gz"; cli="karactl-linux-$arch"; \
     curl -fsSLO "$base/$server"; curl -fsSLO "$base/$cli"; \
     grep -E "  ($server|$cli)\$" checksums.txt | sha256sum --strict -c -; \
     tar -xzf "$server"; mv "$cli" karactl; chmod 755 karakoram karactl
