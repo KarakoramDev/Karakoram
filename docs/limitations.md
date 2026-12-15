@@ -105,6 +105,19 @@ still apply to v0.5.1. Supabase Realtime cluster limits are listed under
 [access and networking](#access-and-networking) and in
 [Realtime cluster limits](supabase/operations.md#realtime-cluster-behaviour-and-limits).
 
+<a id="artifact-mirror-proxy-redeploy"></a>
+
+- **Changing the artifact mirror can interrupt MySQL connections.** Adding,
+  changing or removing `KARAKORAM_ARTIFACT_MIRROR` on the control plane can
+  stop and redeploy ProxySQL for MySQL and PXC even when the file is identical:
+  the [download URL](native-artifacts.md#download-and-verification) is part of
+  the runtime comparison. Keep the mirror unchanged during upgrades or plan
+  for downtime through the proxy; this change alone does not restart database
+  members, PostgreSQL proxies or Supabase components. Enabled MongoDB,
+  PostgreSQL and Supabase [data MCP companions](data-mcp.md) also redeploy
+  when their download URL changes; `KARAKORAM_ARTIFACT_RELEASE` alone affects
+  only the MongoDB companion, and only without a mirror.
+
 ## Known issues in v0.5.0
 
 The [known issues in v0.4.11](#known-issues-in-v0411) that are not marked fixed
